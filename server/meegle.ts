@@ -1,0 +1,383 @@
+import { dayAtShanghai, sameSchedule } from '../src/model.ts'
+import type { Board, Iteration, Owner, Schedule, ScheduleChange, Stage, WorkItem } from '../src/model.ts'
+import { cli, mapLimit, MeegleError, requireFeishuSession } from './cli.ts'
+import { settings } from './settings.ts'
+
+const scheduleKeys = { story: 'schedule', sub_task: 'sub_task_schedule' } as const
+
+interface Member {
+  key?: string
+  user_key?: string
+  name?: string
+}
+
+interface WorkItemResult {
+  work_item_attribute: {
+    work_item_id: string
+    work_item_name: string
+    work_item_mod?: string
+    work_item_status?: { name?: string; key?: string }
+    owned_project?: { simple_name?: string; key?: string }
+    work_item_type?: { key?: string }
+  }
+  work_item_current_node?: Array<{ name: string; owners?: Member[] }>
+  work_item_fields?: Array<{ key: string; value: unknown }>
+}
+
+interface Reference {
+  id: string | number
+  name: string
+  project_key: string
+  work_item_type_key: string
+}
+
+interface NodeTask {
+  sub_task_id: string
+  sub_task_name: string
+  owner?: string
+  estimate_start_date?: unknown
+  estimate_end_date?: unknown
+  is_finished?: boolean
+  state?: string
+}
+
+interface WorkflowNode {
+  basic: { name: string; node_key: string; status: string }
+  schedule?: { is_delayed?: boolean }
+  sub_tasks?: NodeTask[]
+}
+
+interface Page<T> {
+  list?: T[] | null
+  pagination: { total: number; has_more?: boolean }
+}
+
+interface MqlResult {
+  list: Array<{ count: number; group_infos: Array<{ group_id: string }> }>
+  data?: Record<string, Array<{
+    moql_field_list: Array<{ key: string; value: {
+      long_value?: number
+      string_value?: string
+      key_label_value_list?: Array<{ label: string }>
+    } }>
+  }>>
+  session_id: string
+}
+
+interface WriteTarget {
+  project: string
+  id: string
+  type: 'story' | 'sub_task'
+  parentId?: string
+  nodeKey?: string
+}
+
+interface Snapshot {
+  board: Board
+  targets: Map<string, WriteTarget>
+}
+
+const snapshotCache = new Map<string, { snapshot: Snapshot; expires: number }>()
+const inFlight = new Map<string, Promise<Snapshot>>()
+const pendingWrites = new Set<string>()
+
+export function validId(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{1,18}$/.test(value)
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown> : {}
+}
+
+function asDay(value: unknown): string | null {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) return dayAtShanghai(value)
+  if (typeof value === 'string' && value) {
+    if (/^\d{13}$/.test(value)) return dayAtShanghai(Number(value))
+    if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value
+    if (/^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value))) return dayAtShanghai(Date.parse(value))
+  }
+  const fields = record(value)
+  if (typeof fields.timestamp === 'number' || typeof fields.iso_time === 'string') {
+    return asDay(fields.iso_time) ?? asDay(fields.timestamp)
+  }
+  return null
+}
+
+function scheduleOf(value: unknown): Schedule {
+  if (Array.isArray(value)) return { start: asDay(value[0]), end: asDay(value[1]) }
+  const fields = record(value)
+  return { start: asDay(fields.start_time), end: asDay(fields.end_time) }
+}
+
+function field(item: WorkItemResult, key: string) {
+  return item.work_item_fields?.find(value => value.key === key)?.value
+}
+
+function itemUrl(space: string, type: string, id: string) {
+  return 'https://project.feishu.cn/' + encodeURIComponent(space) +
+    '/' + encodeURIComponent(type) + '/detail/' + encodeURIComponent(id)
+}
+
+async function itemDetail(id: string, project: string, fields: string[]) {
+  const result = await cli<WorkItemResult>('workitem', 'get', '--project-key', project, '--work-item-id', id, '--fields', JSON.stringify(fields))
+  if (!result.work_item_attribute || String(result.work_item_attribute.work_item_id) !== id) {
+    throw new MeegleError('工作项详情缺少预期的工作项 ID。')
+  }
+  return result
+}
+
+export async function listIterations(): Promise<Iteration[]> {
+  const { projectKey, iterationType, preferredIteration } = settings()
+  await requireFeishuSession()
+  const mql = 'SELECT `work_item_id`, `name`, `work_item_status` FROM `' + projectKey + '`.`' +
+    iterationType + '` ORDER BY `work_item_id` DESC'
+  const args = ['workitem', 'query', '--project-key', projectKey]
+  const first = await cli<MqlResult>(...args, '--mql', mql)
+  if (!first.list?.length) throw new MeegleError('迭代查询缺少分页信息。')
+  const count = first.list[0].count
+  const groupId = first.list[0].group_infos?.[0]?.group_id ?? '1'
+  const rows = [...(first.data?.[groupId] ?? [])]
+  for (let page = 2; page <= Math.ceil(count / 50); page++) {
+    const response = await cli<MqlResult>(...args, '--session-id', first.session_id, '--group-pagination-list',
+      JSON.stringify([{ group_id: groupId, page_num: page }]))
+    rows.push(...(response.data?.[groupId] ?? []))
+  }
+  const unique = new Map<string, Iteration>()
+  for (const row of rows) {
+    const fields = new Map(row.moql_field_list.map(value => [value.key, value.value]))
+    const id = String(fields.get('work_item_id')?.long_value)
+    if (validId(id)) unique.set(id, {
+      id,
+      title: fields.get('name')?.string_value || id,
+      status: fields.get('work_item_status')?.key_label_value_list?.[0]?.label || '',
+    })
+  }
+  if (unique.size !== count) throw new MeegleError('迭代列表分页结果不完整。请重新加载。')
+  const preferred = preferredIteration ? unique.get(preferredIteration) : undefined
+  if (preferred) unique.delete(preferred.id)
+  return preferred ? [preferred, ...unique.values()] : [...unique.values()]
+}
+
+async function related(id: string, kind: 'story' | 'issue') {
+  const { projectKey, relationKeys } = settings()
+  const relationId = projectKey + ':work_item_relation:' + relationKeys[kind]
+  const entries = new Map<string, Reference>()
+  let total = 0
+  for (let page = 1; page === 1 || page <= Math.ceil(total / 50); page++) {
+    const response = await cli<Page<Reference>>('relation', 'list', '--project-key', projectKey,
+      '--work-item-id', id, '--relation-id', relationId, '--page-size', '50', '--page-num', String(page))
+    if (!response.pagination) throw new MeegleError('迭代关系缺少分页信息。')
+    total = response.pagination.total
+    for (const item of response.list ?? []) entries.set(item.project_key + '/' + item.id, item)
+  }
+  if (entries.size !== total) throw new MeegleError('迭代关系分页结果不完整。请重新加载。')
+  return [...entries.values()]
+}
+
+async function workflow(reference: Reference) {
+  const nodes: WorkflowNode[] = []
+  for (let page = 1; ; page++) {
+    const response = await cli<Page<WorkflowNode>>('workflow', 'get-node', '--project-key', reference.project_key,
+      '--work-item-id', String(reference.id), '--need-sub-task', 'true', '--params', JSON.stringify({ page_num: page }))
+    if (!response.pagination) throw new MeegleError('流程节点缺少分页信息。')
+    nodes.push(...(response.list ?? []))
+    if (!response.pagination.has_more) return nodes
+  }
+}
+
+function stageFrom(label: string, nodes: string[]): Stage {
+  if (/已终止|已取消|已拒绝|已废弃/.test(label)) return '已终止'
+  if (/^(已完成|完成|已关闭|已结项|结束|已归档)$/.test(label)) return '已完成'
+  for (const value of [...nodes, label]) {
+    if (/待(验证|提测|测试|回归|验收)|已解决/.test(value)) return '待验证'
+    if (/测试中|验证中|回归中|验收中|测试阶段/.test(value)) return '验证中'
+    if (/开发|修复中|进行中|实施中|发布中/.test(value)) return '开发中'
+    if (/待开始|未开始|待修复|待确认|新建|策划|评审|^开始$/.test(value)) return '待开始'
+  }
+  return '未映射'
+}
+
+function ownersFrom(members: Member[]): Owner[] {
+  const owners = new Map<string, Owner>()
+  for (const member of members) {
+    const id = member.key || member.user_key
+    if (id) owners.set(id, { id, name: member.name || '' })
+  }
+  return [...owners.values()]
+}
+
+function taskOwners(value: string | undefined): Owner[] {
+  if (!value) return []
+  try {
+    const members = JSON.parse(value) as Array<{ username?: string }>
+    return Array.isArray(members) ? ownersFrom(members.map(person => ({ key: person.username }))) : []
+  } catch {
+    return []
+  }
+}
+
+async function resolveOwners(items: WorkItem[], warnings: string[]) {
+  const { projectKey } = settings()
+  const names = new Map<string, string>()
+  const ids = new Set<string>()
+  for (const { owners } of items) {
+    for (const owner of owners) {
+      if (owner.name) names.set(owner.id, owner.name)
+      else if (/^\d{1,32}$/.test(owner.id)) ids.add(owner.id)
+    }
+  }
+  const missing = [...ids].filter(id => !names.has(id))
+  const batches = Array.from({ length: Math.ceil(missing.length / 20) }, (_, index) => missing.slice(index * 20, (index + 1) * 20))
+  const resolved = await mapLimit(batches, 2, keys => cli<Array<{ user_key: string; name_cn?: string; name_en?: string }>>(
+    'user', 'search', '--project-key', projectKey, '--user-keys', JSON.stringify(keys), '--need-all-status', 'true').catch(() => []))
+  for (const person of resolved.flat()) {
+    const name = person.name_cn || person.name_en
+    if (name) names.set(person.user_key, name)
+  }
+  const unresolved = new Set<string>()
+  for (const { owners } of items) {
+    for (const owner of owners) {
+      owner.name ||= names.get(owner.id) || owner.id
+      if (owner.name === owner.id) unresolved.add(owner.id)
+    }
+  }
+  if (unresolved.size) warnings.push(unresolved.size + ' 位责任人的名称未读到。已显示标识。')
+}
+
+async function readSnapshot(id: string): Promise<Snapshot> {
+  const { projectKey, iterationDates, iterationType, issueDates } = settings()
+  const iteration = await itemDetail(id, projectKey, [iterationDates])
+  const attribute = iteration.work_item_attribute
+  if (attribute.work_item_type?.key !== iterationType) throw new MeegleError('所选工作项不是迭代。', 404)
+  const [requirements, issues] = await Promise.all([related(id, 'story'), related(id, 'issue')])
+  const warnings: string[] = []
+  const targets = new Map<string, WriteTarget>()
+  const members = await mapLimit([...requirements, ...issues], 3, async (reference): Promise<WorkItem[]> => {
+    const itemId = String(reference.id)
+    const type = reference.work_item_type_key
+    if (type !== 'story' && type !== 'issue') {
+      warnings.push('工作项 #' + itemId + ' 使用了未映射的类型 ' + type + '。')
+      return []
+    }
+    const planKey = type === 'story' ? scheduleKeys.story : issueDates
+    const detail = await itemDetail(itemId, reference.project_key, [planKey, 'priority', 'current_status_operator'])
+    const attr = detail.work_item_attribute
+    const space = attr.owned_project?.simple_name || attribute.owned_project?.simple_name || reference.project_key
+    const currentNodes = detail.work_item_current_node ?? []
+    const names = currentNodes.map(node => node.name)
+    const status = attr.work_item_status?.name || ''
+    const currentOwners = field(detail, 'current_status_operator')
+    const owners = Array.isArray(currentOwners) && currentOwners.length
+      ? ownersFrom(currentOwners as Member[]) : ownersFrom(currentNodes.flatMap(node => node.owners ?? []))
+    const parent: WorkItem = {
+      id: itemId, title: attr.work_item_name || reference.name, kind: type === 'story' ? '需求' : '缺陷',
+      stage: stageFrom(status, names), status, owners, nodes: names,
+      priority: String(record(field(detail, 'priority')).label || '') || null,
+      schedule: scheduleOf(field(detail, planKey)),
+      blocked: [status, ...names].some(name => /阻塞/.test(name)), nodeDelayed: false,
+      url: itemUrl(space, type, itemId), editable: type === 'story',
+    }
+    if (type === 'issue') return [parent]
+    targets.set(itemId, { project: reference.project_key, id: itemId, type })
+    if (attr.work_item_mod !== '节点流') return [parent]
+    let nodes: WorkflowNode[]
+    try {
+      nodes = await workflow(reference)
+    } catch {
+      warnings.push('需求 #' + itemId + ' 的子任务读取失败。')
+      return [parent]
+    }
+    parent.nodeDelayed = nodes.some(node => node.basic.status === 'doing' && node.schedule?.is_delayed === true)
+    const children = new Map<string, WorkItem>()
+    for (const node of nodes) {
+      for (const task of node.sub_tasks ?? []) {
+        const taskId = String(task.sub_task_id)
+        const prefix = '[' + itemId + '][' + parent.title + ']'
+        const title = task.sub_task_name.startsWith(prefix) ? task.sub_task_name.slice(prefix.length) : task.sub_task_name
+        const status = task.is_finished ? '已完成' : task.state || '未完成'
+        const activeStage = stageFrom('', [node.basic.name])
+        const stage = task.is_finished ? '已完成'
+          : node.basic.status === 'doing' && activeStage !== '未映射' ? activeStage : '待开始'
+        children.set(taskId, {
+          id: taskId, title, kind: '任务', stage, status, owners: taskOwners(task.owner), nodes: [node.basic.name],
+          priority: null, parentId: itemId, editable: Boolean(node.basic.node_key),
+          schedule: { start: asDay(task.estimate_start_date), end: asDay(task.estimate_end_date) },
+          blocked: /阻塞/.test(status), nodeDelayed: false, url: parent.url,
+        })
+        targets.set(taskId, {
+          project: reference.project_key, id: taskId, type: 'sub_task', parentId: itemId, nodeKey: node.basic.node_key,
+        })
+      }
+    }
+    return [parent, ...children.values()]
+  })
+  const items = [...new Map(members.flat().map(item => [item.id, item])).values()]
+  await resolveOwners(items, warnings)
+  return { targets, board: {
+    iteration: {
+      id, title: attribute.work_item_name, status: attribute.work_item_status?.name || '',
+      schedule: scheduleOf(field(iteration, iterationDates)),
+    },
+    items, capturedAt: new Date().toISOString(), warnings: warnings.sort(),
+  } }
+}
+
+async function getSnapshot(id: string, refresh = false) {
+  await requireFeishuSession()
+  const running = inFlight.get(id)
+  if (running) return running
+  const cached = snapshotCache.get(id)
+  if (!refresh && cached && cached.expires > Date.now()) return cached.snapshot
+  const pending = readSnapshot(id).then(snapshot => {
+    snapshotCache.set(id, { snapshot, expires: Date.now() + 30_000 })
+    return snapshot
+  }).finally(() => inFlight.delete(id))
+  inFlight.set(id, pending)
+  return pending
+}
+
+export async function readBoard(id: string, refresh: boolean) {
+  return (await getSnapshot(id, refresh)).board
+}
+
+function scheduleMilliseconds(schedule: ScheduleChange['after']) {
+  return [
+    Date.parse(schedule.start + 'T00:00:00+08:00'),
+    Date.parse(schedule.end + 'T23:59:59.999+08:00'),
+  ]
+}
+
+export async function updateSchedule(change: ScheduleChange) {
+  const snapshot = await getSnapshot(change.iterationId)
+  const target = snapshot.targets.get(change.itemId)
+  if (!target) throw new MeegleError('该工作项不在可调整的迭代范围内。', 404)
+  if (pendingWrites.has(target.id)) throw new MeegleError('该工作项正在同步，请稍后再试。', 409)
+  pendingWrites.add(target.id)
+  const key = scheduleKeys[target.type]
+  const args = ['--project-key', target.project]
+  const read = async () => scheduleOf(field(await itemDetail(target.id, target.project, [key]), key))
+  try {
+    const current = await read()
+    if (sameSchedule(current, change.after)) return current
+    if (!sameSchedule(current, change.before)) {
+      throw new MeegleError('飞书项目的排期已变化。请刷新后重新调整。', 409)
+    }
+    const [start, end] = scheduleMilliseconds(change.after)
+    if (target.type === 'story') {
+      await cli('workitem', 'update', ...args, '--work-item-id', target.id, '--fields',
+        JSON.stringify([{ field_key: key, field_value: JSON.stringify([start, end]) }]))
+    } else {
+      if (!target.nodeKey || !target.parentId) throw new MeegleError('任务缺少所属流程节点。', 409)
+      await cli('subtask', 'update', ...args, '--action', 'update', '--node-id', target.nodeKey,
+        '--work-item-id', target.parentId, '--task-id', target.id, '--schedule',
+        JSON.stringify({ estimate_start_date: start, estimate_end_date: end }))
+    }
+    const saved = await read()
+    if (!sameSchedule(saved, change.after)) throw new MeegleError('飞书项目回读的日期与提交日期不一致。请刷新核对。', 409)
+    return saved
+  } finally {
+    snapshotCache.delete(change.iterationId)
+    pendingWrites.delete(target.id)
+  }
+}

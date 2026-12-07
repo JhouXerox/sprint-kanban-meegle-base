@@ -1,0 +1,54 @@
+# Sprint Kanban for Meegle
+
+通过本机 `meegle` CLI 查看飞书项目迭代。前端使用 React、TypeScript 和 shadcn/ui。
+
+## 启动
+
+1. 安装 Node.js 22.12 或更新版本。安装 `meegle` CLI。
+2. 运行 `meegle auth login --host project.feishu.cn`。
+3. 将 `.env.example` 复制为 `.env.local`。填写空间、迭代类型、排期字段和关系配置。
+4. 在项目目录运行以下命令。
+
+```sh
+npm ci
+npm run dev
+```
+
+在浏览器打开 <http://127.0.0.1:5177/>。启动命令同时提供页面和本机 CLI 接口。Vite 仅监听回环地址。飞书登录仍由 `meegle` 管理。
+
+## 飞书项目配置
+
+| 配置项 | 取值 |
+| --- | --- |
+| `SPRINT_KANBAN_PROJECT_KEY` | `meegle project search` 返回的空间 key。 |
+| `SPRINT_KANBAN_ITERATION_TYPE` | `meegle workitem meta-types` 返回的迭代工作项类型 key。 |
+| `SPRINT_KANBAN_ITERATION_SCHEDULE_FIELD` | 迭代类型的结构化起止日期字段。用 `workitem meta-fields` 核对。 |
+| `SPRINT_KANBAN_STORY_RELATION` | 从迭代反查需求的关系 key。用 `relation meta-definitions` 核对。 |
+| `SPRINT_KANBAN_ISSUE_RELATION` | 从迭代反查缺陷的关系 key。用 `relation meta-definitions` 核对。 |
+| `SPRINT_KANBAN_ISSUE_SCHEDULE_FIELD` | 缺陷的计划排期字段。用 `workitem meta-fields` 核对。 |
+| `SPRINT_KANBAN_DEFAULT_ITERATION` | 可选。默认打开的迭代工作项 ID。 |
+
+需求和缺陷使用 `story` 和 `issue`。节点流需求通过 `workflow get-node` 读取子任务。需求排期使用 `schedule`。子任务排期通过所属流程节点读取。责任人保留当前工作项自己的名单。
+
+## 看板与排期
+
+- **站会看板**按阶段分列。可以按迭代、类型和责任人筛选。
+- **迭代跟踪**显示当前范围的完成情况。完成率剔除已终止的工作项。
+- **风险队列**显示已有证据的风险。包括阻塞、逾期、节点延期、排期不完整和未映射。
+- **甘特图**按需求折叠任务。选择任一行可以查看责任人和排期。
+
+已有完整排期时，拖动时间条左端调整开始日，拖动右端调整结束日。拖动时预览，松开后应用到看板。按 `Esc` 可以取消。缺少排期时，在工作项详情中填写两端日期。
+
+选择「写回飞书」后，应用逐条提交排期并回读。若飞书排期在提交前发生变化，应用提示刷新。需求与任务的排期分别保存。未写回的调整保存在页面内存中。
+
+目前显示选定迭代的当前快照。期初承诺、范围变更、燃尽和周期时间需要另行验证历史口径。
+
+## 检查
+
+```sh
+npm run lint
+npm run build
+npm run preview
+```
+
+预览地址为 <http://127.0.0.1:4177/>。预览进程同样需要本机的配置和 CLI。静态文件独立托管时无法调用本机 CLI。
