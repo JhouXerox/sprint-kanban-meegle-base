@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -8,6 +8,7 @@ import type { RequiredSchedule, Schedule, WorkItem } from '../model'
 import { People } from './views'
 
 const msPerDay = 86_400_000
+const iterationPaddingDays = 15
 type Edge = 'start' | 'end'
 const edgeName = { start: '开始', end: '结束' } as const
 
@@ -16,11 +17,16 @@ function addDays(day: string, count: number) {
 }
 
 function calendar(items: WorkItem[], iteration: Schedule, today: string) {
+  if (hasDates(iteration)) {
+    const start = addDays(iteration.start, -iterationPaddingDays)
+    const end = addDays(iteration.end, iterationPaddingDays)
+    const count = Math.round((Date.parse(end) - Date.parse(start)) / msPerDay) + 1
+    return Array.from({ length: count }, (_, index) => addDays(start, index))
+  }
   const dates = items.flatMap(item => [item.schedule.start, item.schedule.end])
     .concat(iteration.start, iteration.end).filter((date): date is string => Boolean(date)).sort()
-  let start = dates[0] ?? today
+  const start = dates[0] ?? today
   const end = dates.at(-1) ?? addDays(today, 6)
-  if (Date.parse(end) - Date.parse(start) > msPerDay * 180 && iteration.start) start = iteration.start
   const count = Math.max(1, Math.min(181, Math.round((Date.parse(end) - Date.parse(start)) / msPerDay) + 1))
   return Array.from({ length: count }, (_, index) => addDays(start, index))
 }
@@ -30,12 +36,34 @@ function updateEdge(plan: RequiredSchedule, edge: Edge, date: string): RequiredS
   return { start: plan.start, end: date >= plan.start ? date : plan.start }
 }
 
+interface Timeline {
+  firstDay: HTMLElement
+  viewport: HTMLElement
+}
+
+function timelineFor(element: HTMLElement): Timeline | null {
+  const viewport = element.closest<HTMLElement>('.gantt-viewport')
+  const firstDay = viewport?.querySelector<HTMLElement>('.timeline-date')
+  return viewport && firstDay ? { viewport, firstDay } : null
+}
+
+function dayIndexAt(timeline: Timeline, clientX: number, count: number) {
+  const { left, width } = timeline.firstDay.getBoundingClientRect()
+  return Math.max(0, Math.min(count - 1, Math.floor((clientX - left) / width)))
+}
+
+function scrollDuringDrag(timeline: Timeline, clientX: number) {
+  const { left, right } = timeline.viewport.getBoundingClientRect()
+  const labelRight = timeline.viewport.querySelector('.timeline-header .timeline-label')?.getBoundingClientRect().right ?? left
+  if (clientX > right - 20) timeline.viewport.scrollLeft += 24
+  else if (clientX < labelRight + 12) timeline.viewport.scrollLeft -= 24
+}
+
 interface Drag {
   edge: Edge
   pointer: number
   result: RequiredSchedule
-  firstDay: HTMLElement
-  viewport: HTMLElement
+  timeline: Timeline
 }
 
 interface BarProps {
@@ -47,11 +75,96 @@ interface BarProps {
   apply: (item: WorkItem, next: RequiredSchedule) => void
 }
 
+interface RangeDrag {
+  pointer: number
+  timeline: Timeline
+  anchor: number
+  originX: number
+  moved: boolean
+}
+
+function UnscheduledTask({ item, days, open, apply }: Pick<BarProps, 'item' | 'days' | 'open' | 'apply'>) {
+  const drag = useRef<RangeDrag | null>(null)
+  const suppressClick = useRef(false)
+  const [range, setRange] = useState<{ start: number; end: number } | null>(null)
+
+  function begin(event: PointerEvent<HTMLButtonElement>) {
+    if (event.button !== 0 || drag.current) return
+    const timeline = timelineFor(event.currentTarget)
+    if (!timeline) return
+    event.preventDefault()
+    event.currentTarget.focus({ preventScroll: true })
+    event.currentTarget.setPointerCapture(event.pointerId)
+    drag.current = {
+      pointer: event.pointerId, timeline, anchor: dayIndexAt(timeline, event.clientX, days.length),
+      originX: event.clientX, moved: false,
+    }
+    suppressClick.current = false
+  }
+
+  function rangeAt(active: RangeDrag, clientX: number) {
+    const index = dayIndexAt(active.timeline, clientX, days.length)
+    if (index !== active.anchor || Math.abs(clientX - active.originX) >= 4) active.moved = true
+    return { start: Math.min(index, active.anchor), end: Math.max(index, active.anchor) }
+  }
+
+  function move(event: PointerEvent<HTMLButtonElement>) {
+    const active = drag.current
+    if (!active || event.pointerId !== active.pointer) return
+    scrollDuringDrag(active.timeline, event.clientX)
+    const next = rangeAt(active, event.clientX)
+    if (active.moved) setRange(next)
+  }
+
+  function cancel() {
+    drag.current = null
+    suppressClick.current = true
+    setRange(null)
+  }
+
+  function finish(event: PointerEvent<HTMLButtonElement>, commit: boolean) {
+    const active = drag.current
+    if (!active || active.pointer !== event.pointerId) return
+    if (!commit) return cancel()
+    const next = rangeAt(active, event.clientX)
+    drag.current = null
+    suppressClick.current = active.moved
+    setRange(null)
+    if (active.moved) apply(item, { start: days[next.start], end: days[next.end] })
+  }
+
+  return <>
+    <button type="button" className="timeline-range-target" data-selecting={Boolean(range)}
+      aria-label={'拖选 ' + item.title + ' 的排期。按回车打开详情'}
+      onPointerDown={begin} onPointerMove={move} onPointerUp={event => finish(event, true)}
+      onPointerCancel={event => finish(event, false)} onLostPointerCapture={event => finish(event, false)}
+      onKeyDown={event => {
+        const active = drag.current
+        if (event.key !== 'Escape' || !active) return
+        event.preventDefault()
+        cancel()
+        if (event.currentTarget.hasPointerCapture(active.pointer)) event.currentTarget.releasePointerCapture(active.pointer)
+      }}
+      onClick={event => {
+        if (!suppressClick.current || event.detail === 0) open(item)
+        suppressClick.current = false
+      }}>
+      <span className="timeline-range-label">拖选排期</span>
+    </button>
+    {range ? <span className="timeline-bar timeline-range-preview" data-preview="true"
+      style={{ gridColumn: (range.start + 2) + ' / ' + (range.end + 3) }}>
+      {shortDate(days[range.start])}{range.start === range.end ? '' : '–' + shortDate(days[range.end])}
+    </span> : null}
+  </>
+}
+
 function ScheduleBar({ item, days, today, busy, open, apply }: BarProps) {
   const drag = useRef<Drag | null>(null)
   const [preview, setPreview] = useState<RequiredSchedule | null>(null)
   if (!hasDates(item.schedule)) {
-    return <button className="timeline-message" onClick={() => open(item)}>排期不完整</button>
+    return item.kind === '任务' && item.editable && !busy
+      ? <UnscheduledTask item={item} days={days} open={open} apply={apply} />
+      : <button className="timeline-message" onClick={() => open(item)}>排期不完整</button>
   }
 
   const original = item.schedule
@@ -70,28 +183,23 @@ function ScheduleBar({ item, days, today, busy, open, apply }: BarProps) {
 
   function begin(event: PointerEvent<HTMLButtonElement>, edge: Edge) {
     if (event.button !== 0 || drag.current) return
-    const viewport = event.currentTarget.closest<HTMLElement>('.gantt-viewport')
-    const firstDay = viewport?.querySelector<HTMLElement>('.timeline-date')
-    if (!viewport || !firstDay) return
+    const timeline = timelineFor(event.currentTarget)
+    if (!timeline) return
     event.preventDefault()
     event.currentTarget.setPointerCapture(event.pointerId)
     event.currentTarget.focus({ preventScroll: true })
-    drag.current = { edge, pointer: event.pointerId, result: original, viewport, firstDay }
+    drag.current = { edge, pointer: event.pointerId, result: original, timeline }
     setPreview(original)
   }
 
   function nextAt(active: Drag, clientX: number) {
-    const { left, width } = active.firstDay.getBoundingClientRect()
-    const index = Math.max(0, Math.min(days.length - 1, Math.floor((clientX - left) / width)))
-    return updateEdge(original, active.edge, days[index])
+    return updateEdge(original, active.edge, days[dayIndexAt(active.timeline, clientX, days.length)])
   }
 
   function move(event: PointerEvent<HTMLButtonElement>) {
     const active = drag.current
     if (!active || event.pointerId !== active.pointer) return
-    const { left, right } = active.viewport.getBoundingClientRect()
-    if (event.clientX > right - 20) active.viewport.scrollLeft += 24
-    if (event.clientX < left + 28) active.viewport.scrollLeft -= 24
+    scrollDuringDrag(active.timeline, event.clientX)
     const next = nextAt(active, event.clientX)
     if (!sameSchedule(active.result, next)) {
       active.result = next
@@ -163,6 +271,18 @@ interface GanttProps {
 
 export function Gantt({ all, items, iteration, today, busy, drafts, open, apply, sync, discard }: GanttProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
+  const viewport = useRef<HTMLElement>(null)
+  const iterationStart = hasDates(iteration) ? iteration.start : null
+  const afterIteration = hasDates(iteration) ? addDays(iteration.end, 1) : null
+  function scrollToIteration() {
+    const chart = viewport.current
+    const label = chart?.querySelector('.timeline-header .timeline-label')
+    const start = chart?.querySelector('[data-iteration-start="true"]')
+    if (!chart || !label || !start) return
+    chart.scrollLeft += start.getBoundingClientRect().left - label.getBoundingClientRect().right
+  }
+  useLayoutEffect(scrollToIteration, [iterationStart])
+
   const matched = new Set(items.map(item => item.id))
   const children = new Map<string, WorkItem[]>()
   for (const item of items) {
@@ -177,6 +297,7 @@ export function Gantt({ all, items, iteration, today, busy, drafts, open, apply,
   const scheduled = items.filter(item => hasDates(item.schedule)).length
   const days = calendar(all, iteration, today)
   const todayIndex = days.indexOf(today)
+  const outsideIteration = (day: string) => Boolean(iterationStart && afterIteration && (day < iterationStart || day >= afterIteration))
   const toggle = (id: string) => setCollapsed(before => {
     const next = new Set(before)
     if (next.has(id)) next.delete(id)
@@ -187,6 +308,7 @@ export function Gantt({ all, items, iteration, today, busy, drafts, open, apply,
   const backgrounds = days.map((day, index) => {
     const weekday = new Date(day).getUTCDay()
     return <span key={day} className="timeline-cell" data-weekend={weekday === 0 || weekday === 6}
+      data-outside={outsideIteration(day)} data-boundary={day === iterationStart || day === afterIteration}
       style={{ gridColumn: index + 2 }} aria-hidden />
   })
 
@@ -217,6 +339,7 @@ export function Gantt({ all, items, iteration, today, busy, drafts, open, apply,
     <div className="gantt-heading">
       <div><h2>排期时间轴</h2><p className="caption">已排期 {scheduled} 项 · 排期不完整 {items.length - scheduled} 项</p></div>
       <div className="flex flex-wrap gap-2">
+        {iterationStart ? <Button variant="outline" size="sm" onClick={scrollToIteration}>回到迭代开始</Button> : null}
         {toggles.length ? <>
           <Button variant="outline" size="sm" onClick={() => setCollapsed(new Set())}>展开全部</Button>
           <Button variant="outline" size="sm" onClick={() => setCollapsed(new Set(toggles.map(item => item.id)))}>折叠全部</Button>
@@ -228,17 +351,20 @@ export function Gantt({ all, items, iteration, today, busy, drafts, open, apply,
       </div>
     </div>
     <div className="gantt-description">
-      <p>拖动需求或任务的时间条两端。松开后应用到看板。</p>
+      <p>任务缺少完整排期时，可在时间轴上拖选。已有时间条可拖动两端。</p>
       <span><i className="legend-plan" />计划</span><span><i className="legend-done" />已完成</span>
       <span><i className="legend-risk" />风险</span><span><i className="legend-date" />快照日期</span>
+      {iterationStart ? <span><i className="legend-outside" />迭代外</span> : null}
     </div>
-    {items.length ? <section className="gantt-viewport" aria-label="迭代排期时间轴" tabIndex={0}
+    {items.length ? <section ref={viewport} className="gantt-viewport" aria-label="迭代排期时间轴" tabIndex={0}
       style={{ '--days': days.length } as CSSProperties}>
       <div className="timeline-row timeline-header">
         <span className="timeline-label">工作项 / 责任人</span>
         {days.map((day, index) => {
           const weekday = new Date(day).getUTCDay()
           return <span key={day} data-day={day} data-today={day === today} data-weekend={weekday === 0 || weekday === 6}
+            data-outside={outsideIteration(day)} data-boundary={day === iterationStart || day === afterIteration}
+            data-iteration-start={day === iterationStart}
             style={{ gridColumn: index + 2 }} className="timeline-date">{shortDate(day)}</span>
         })}
       </div>
