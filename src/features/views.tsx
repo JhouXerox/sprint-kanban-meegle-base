@@ -31,38 +31,42 @@ export function Kanban({ items, today, open }: ViewProps) {
     { label: '范围内', rows: items },
     { label: '在制', rows: items.filter(workInProgress) },
     { label: '已完成', rows: items.filter(item => item.stage === '已完成') },
-    { label: '待跟进', rows: items.filter(item => getRisks(item, today).length) },
+    { label: '待处理风险', rows: items.filter(item => getRisks(item, today).length) },
   ]
   const current = buckets.find(bucket => bucket.label === metric)?.rows ?? items
   const exceptions = current.filter(item => item.stage === '未映射' || item.stage === '已终止')
   return <>
-    <div className="summary-strip">{buckets.map(bucket =>
-      <button key={bucket.label} className="metric" aria-pressed={bucket.label === metric} onClick={() => setMetric(bucket.label)}>
-        <span>{bucket.label}</span><strong>{bucket.rows.length}<small> 项</small></strong>
+    <div className="stat-strip" role="group" aria-label="快捷状态筛选">{buckets.map(bucket =>
+      <button type="button" key={bucket.label} className={'metric stat-cell' + (bucket.label === metric ? ' is-active' : '')}
+        aria-pressed={bucket.label === metric} onClick={() => setMetric(bucket.label)}>
+        <span className="stat-label">{bucket.label}</span>
+        <span className="stat-value-row"><strong className={'stat-value' + (bucket.label === '待处理风险' ? ' is-danger' : '')}>{bucket.rows.length}</strong>
+          <span className="stat-unit">项</span></span>
       </button>,
     )}</div>
-    <section aria-label="工作项状态列" className="board-scroll" tabIndex={0}>
-      <div className="lanes">{stages.map(stage => {
+    <section aria-label="工作项状态列" className="board-section" tabIndex={0}>
+      <div className="board-grid">{stages.map(stage => {
         const rows = current.filter(item => item.stage === stage)
-        return <section className="lane" key={stage}>
-          <h2><i data-stage={stage} />{stage}<span>{rows.length}</span></h2>
-          {rows.length ? rows.map(item => {
+        const done = stage === '已完成'
+        const dot = done ? ' is-done' : stage !== '待开始' ? ' is-active' : ''
+        return <section className={'board-col' + (done ? ' is-done-col' : '')} key={stage}>
+          <h2 className="col-header"><span className="col-title-wrap"><i className={'col-dot' + dot} />{stage}</span><span className="col-count">{rows.length}</span></h2>
+          <div className="card-list">{rows.length ? rows.map(item => {
             const risks = getRisks(item, today)
-            return <Card key={item.id} size="sm" className="kanban-card">
-              <CardContent>
-                <button className="kanban-card-button" onClick={() => open(item)}>
-                  <span className="card-meta"><span>#{item.id}</span><span>{item.kind}{item.priority ? ' · ' + item.priority : ''}</span></span>
-                  <strong>{item.title}</strong>
-                  <span className="card-meta"><People item={item} /><span>{shortDate(item.schedule.end)}</span></span>
-                  {risks.length ? <small className="risk-text">{risks.join(' · ')}</small> : null}
-                </button>
-              </CardContent>
-            </Card>
-          }) : <p className="empty compact">无工作项</p>}
+            return <button type="button" key={item.id} className="work-card" onClick={() => open(item)}>
+              <span className="card-top"><span className="card-code">#{item.id}</span>
+                <span className="card-meta">{item.kind}{item.priority ? ' · ' + item.priority : ''}</span></span>
+              <span className="card-title block">{item.title}</span>
+              {risks.length ? <span className="risk-tag">{risks.join(' · ')}</span> : null}
+              <span className="card-footer"><span className="owner-pill">
+                <span className="avatar" aria-hidden>{Array.from(item.owners[0]?.name || '未')[0]}</span><People item={item} />
+              </span><span className="card-due">到期 {shortDate(item.schedule.end)}</span></span>
+            </button>
+          }) : <p className="col-empty">暂无工作项</p>}</div>
         </section>
       })}</div>
     </section>
-    {exceptions.length ? <Card className="mt-4"><CardHeader><CardTitle>异常状态 · {exceptions.length} 项</CardTitle></CardHeader>
+    {exceptions.length ? <Card className="support-panel mt-4"><CardHeader><CardTitle>异常状态 · {exceptions.length} 项</CardTitle></CardHeader>
       <CardContent>{exceptions.map(item => <Row key={item.id} item={item} open={open} />)}</CardContent></Card> : null}
   </>
 }
@@ -71,24 +75,24 @@ export function IterationProgress({ items, open }: ViewProps) {
   const active = items.filter(item => item.stage !== '已终止')
   const done = active.filter(item => item.stage === '已完成').length
   const percent = active.length ? Math.round(done / active.length * 100) : 0
-  return <>
+  return <section className="support-view" aria-label="迭代跟踪">
     <div className="progress-grid">
-      <Card><CardHeader><CardTitle>当前范围完成情况</CardTitle></CardHeader>
+      <Card className="support-panel"><CardHeader><CardTitle>当前范围完成情况</CardTitle></CardHeader>
         <CardContent><div className="completion"><strong>{done} / {active.length}</strong><span>{active.length ? percent + '%' : '—'}</span></div>
           <Progress value={percent} aria-label="当前范围完成比例" />
           <p className="caption mt-3">分母剔除已终止工作项。未映射工作项保留在分母。</p>
         </CardContent>
       </Card>
-      <Card><CardHeader><CardTitle>阶段分布</CardTitle></CardHeader>
+      <Card className="support-panel"><CardHeader><CardTitle>阶段分布</CardTitle></CardHeader>
         <CardContent className="stage-counts">{[...stages, '未映射'].map(stage =>
           <div key={stage}><span>{stage}</span><strong>{active.filter(item => item.stage === stage).length}</strong></div>,
         )}</CardContent>
       </Card>
     </div>
-    <Card className="mt-4"><CardHeader><CardTitle>范围明细 · {items.length} 项</CardTitle></CardHeader>
+    <Card className="support-panel mt-4"><CardHeader><CardTitle>范围明细 · {items.length} 项</CardTitle></CardHeader>
       <CardContent>{items.length ? items.map(item => <Row key={item.id} item={item} open={open} />) : <p className="empty">没有符合条件的工作项。</p>}</CardContent>
     </Card>
-  </>
+  </section>
 }
 
 const riskOrder: Risk[] = ['阻塞', '逾期', '节点延期', '未映射', '排期不完整']
@@ -99,10 +103,10 @@ export function RiskQueue({ items, today, open }: ViewProps) {
     .filter(row => row.risks.length)
     .sort((a, b) => riskOrder.indexOf(a.risks[0]) - riskOrder.indexOf(b.risks[0]))
   const rows = picked === '全部' ? riskRows : riskRows.filter(row => row.risks.includes(picked))
-  return <Card><CardHeader><CardTitle>待跟进工作项 · {rows.length} 项</CardTitle></CardHeader>
+  return <Card className="support-panel support-view"><CardHeader><CardTitle>待跟进工作项 · {rows.length} 项</CardTitle></CardHeader>
     <CardContent>
       <div className="flex flex-wrap gap-2 mb-3">{(['全部', ...riskOrder] as const).map(risk =>
-        <Button key={risk} size="sm" variant={picked === risk ? 'default' : 'outline'}
+        <Button key={risk} size="sm" className={'chip-btn' + (picked === risk ? ' is-active' : '')} variant={picked === risk ? 'default' : 'outline'}
           aria-pressed={picked === risk} onClick={() => setPicked(risk)}>
           {risk} {risk === '全部' ? riskRows.length : riskRows.filter(row => row.risks.includes(risk)).length}
         </Button>,
