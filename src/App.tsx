@@ -396,7 +396,8 @@ function App() {
           <ul>{board.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul></details> : null}
         {syncErrors.length ? <div className="notice error" role="alert"><ul>{syncErrors.map(error => <li key={error}>{error}</li>)}</ul></div> : null}
         {viewId === 'gantt' ? <Gantt key={iterationId + ':' + kind + ':' + owner + ':' + search + ':' + (ganttFocus?.sequence ?? 0)}
-          all={all} items={visible} iteration={board.iteration.schedule} today={today} open={item => setDetailId(item.id)}
+          all={all} items={visible} iteration={board.iteration.schedule} iterationTitle={board.iteration.title} today={today}
+          open={item => setDetailId(item.id)}
           apply={apply} draftIds={draftIds} focusItem={ganttFocus?.id} busy={busy || boardPending} sync={() => void sync()} discard={discard} /> : null}
         {viewId === 'board' ? <Kanban key={iterationId} items={visible} today={today} open={item => setDetailId(item.id)} /> : null}
         {viewId === 'progress' ? <IterationProgress items={visible} today={today} open={item => setDetailId(item.id)} /> : null}

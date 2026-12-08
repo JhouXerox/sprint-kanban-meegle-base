@@ -1,12 +1,13 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowDown, ArrowUp, ChevronDown } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown, Copy } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { getRisks, hasDates, sameSchedule, shortDate } from '../model'
 import type { RequiredSchedule, Schedule, WorkItem } from '../model'
 import { GanttColumnWidth } from './gantt-column-width'
+import { copyGanttImage } from './gantt-screenshot'
 import { People } from './views'
 
 const msPerDay = 86_400_000
@@ -390,6 +391,7 @@ interface GanttProps {
   all: WorkItem[]
   items: WorkItem[]
   iteration: Schedule
+  iterationTitle: string
   today: string
   busy: boolean
   draftIds: ReadonlySet<string>
@@ -400,12 +402,15 @@ interface GanttProps {
   discard: () => void
 }
 
-export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem, open, apply, sync, discard }: GanttProps) {
+export function Gantt({ all, items, iteration, iterationTitle, today, busy, draftIds, focusItem, open, apply, sync, discard }: GanttProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const [preferences, setPreferences] = useState(() => {
     const saved = readPreferences()
     return focusItem ? { ...saved, check: 'all' as const } : saved
   })
+  const [copying, setCopying] = useState(false)
+  const [copyStatus, setCopyStatus] = useState('')
+  const panel = useRef<HTMLElement>(null)
   const viewport = useRef<HTMLElement>(null)
   const iterationStart = hasDates(iteration) ? iteration.start : null
   const afterIteration = hasDates(iteration) ? addDays(iteration.end, 1) : null
@@ -418,6 +423,7 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
   }
   function changePreferences(next: GanttPreferences) {
     setPreferences(next)
+    setCopyStatus('')
     try {
       window.localStorage.setItem(preferenceKey, JSON.stringify(next))
     } catch {
@@ -437,6 +443,21 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
     return check === 'attention' ? Boolean(status) : status === check
   })
   const hasRows = shown.length > 0
+
+  async function copyLongScreenshot() {
+    if (!panel.current || copying || !hasRows) return
+    setCopying(true)
+    setCopyStatus('')
+    try {
+      const result = await copyGanttImage(panel.current, iterationTitle)
+      setCopyStatus(result === 'copied' ? '长截图已复制，可直接粘贴。' : '剪贴板不可用，已下载 PNG。')
+    } catch (error) {
+      setCopyStatus(error instanceof Error ? error.message : '生成长截图失败。')
+    } finally {
+      setCopying(false)
+    }
+  }
+
   useLayoutEffect(() => {
     if (!hasRows) return
     scrollToIteration()
@@ -532,7 +553,7 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
     </div>
   }
 
-  return <section className="gantt-panel">
+  return <section ref={panel} className="gantt-panel">
     <div className="gantt-panel-header">
       <div className="gantt-head-left">
         <div className="gantt-panel-title"><h2>排期时间轴</h2>
@@ -548,12 +569,16 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
           <Button variant="outline" className="btn-secondary" onClick={() => setCollapsed(new Set(toggles.map(item => item.id)))}>折叠全部</Button>
         </> : null}
         {iterationStart ? <Button variant="outline" className="btn-secondary" onClick={scrollToIteration}>回到迭代开始</Button> : null}
+        <Button type="button" variant="outline" className="btn-secondary" onClick={() => void copyLongScreenshot()} disabled={!hasRows || copying}>
+          <Copy aria-hidden />{copying ? '正在生成长截图…' : '复制长截图'}
+        </Button>
         <Button variant="outline" className="btn-secondary" onClick={discard} disabled={busy || !draftIds.size}>放弃本地调整</Button>
         <Button className="btn-primary" onClick={sync} disabled={busy || !draftIds.size}>
           {busy && draftIds.size ? '正在写回 ' + draftIds.size + ' 项…' : '写回飞书'}
         </Button>
       </div>
     </div>
+    <p className="gantt-copy-status" role="status">{copyStatus}</p>
     <div className="gantt-view-tools">
       <label className="gantt-view-field">
         <span>排序</span>

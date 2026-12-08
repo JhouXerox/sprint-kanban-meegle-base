@@ -850,6 +850,8 @@ select:focus-visible,
 
 .gantt-direction svg { width: 13px; height: 13px; }
 .gantt-review-count { font-size: 12px; color: var(--ink-muted); }
+.gantt-copy-status { padding: 6px 16px; font-size: 12px; color: var(--ink-secondary); }
+.gantt-copy-status:empty { display: none; }
 
 .gantt-legend-bar {
   padding: 8px 16px;
