@@ -1643,3 +1643,29 @@ select:focus-visible,
   .progress-grid { grid-template-columns: 1fr; }
   .switcher-pill { bottom: 12px; }
 }
+
+.drawer-operation {
+  display: grid;
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-page);
+}
+.drawer-operation h3 { font-size: 13px; font-weight: 600; color: var(--ink-heading); }
+.drawer-operation-actions,
+.drawer-operation-status { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+.drawer-operation-status { color: var(--ink-muted); font-size: 12px; }
+.drawer-operation-form { display: grid; gap: 9px; padding-top: 9px; border-top: 1px solid var(--border-subtle); }
+.drawer-operation-field { display: grid; gap: 5px; color: var(--ink-muted); font-size: 12px; }
+.drawer-operation-field .select-input { width: 100%; }
+.drawer-danger,
+.drawer-delete-prompt,
+.drawer-action-error { color: var(--state-danger-strong); }
+.drawer-delete-submit { background: var(--state-danger-strong); border-color: var(--state-danger-strong); }
+.drawer-delete-submit:hover:not(:disabled) { background: var(--state-danger); }
+.drawer-action-error { font-size: 12px; overflow-wrap: anywhere; }
+.drawer-child-list { display: grid; gap: 7px; }
+.drawer-child-list h3 { font-size: 13px; font-weight: 600; }
+.drawer-child-list button { display: flex; justify-content: space-between; gap: 9px; text-align: left; font-size: 12px; }
+.drawer-child-list button:hover { color: var(--state-accent); }

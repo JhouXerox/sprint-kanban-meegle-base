@@ -49,7 +49,10 @@ async function executeCli<T>(args: string[]): Promise<T> {
   }
 }
 
-const reads = new Set(['auth/status', 'workitem/query', 'workitem/get', 'relation/list', 'workflow/get-node', 'user/search'])
+const reads = new Set([
+  'auth/status', 'workitem/query', 'workitem/get', 'relation/list', 'workflow/get-node', 'user/search',
+  'wbs/list-instance-rows', 'wbs/list-draft-rows', 'wbs/get-draft-progress',
+])
 
 export async function cli<T>(...args: string[]): Promise<T> {
   try {

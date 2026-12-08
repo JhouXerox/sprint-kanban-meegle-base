@@ -41,8 +41,8 @@ interface NodeTask {
   state?: string
 }
 
-interface WorkflowNode {
-  basic: { name: string; node_key: string; status: string }
+export interface WorkflowNode {
+  basic: { name: string; node_key: string; node_uuid?: string; status: string }
   schedule?: { is_delayed?: boolean }
   sub_tasks?: NodeTask[]
 }
@@ -70,6 +70,7 @@ interface WriteTarget {
   type: 'story' | 'sub_task'
   parentId?: string
   nodeKey?: string
+  mode?: string
 }
 
 interface Snapshot {
@@ -175,11 +176,11 @@ async function related(id: string, kind: 'story' | 'issue') {
   return [...entries.values()]
 }
 
-async function workflow(reference: Reference) {
+export async function readWorkflow(project: string, id: string | number) {
   const nodes: WorkflowNode[] = []
   for (let page = 1; ; page++) {
-    const response = await cli<Page<WorkflowNode>>('workflow', 'get-node', '--project-key', reference.project_key,
-      '--work-item-id', String(reference.id), '--need-sub-task', 'true', '--params', JSON.stringify({ page_num: page }))
+    const response = await cli<Page<WorkflowNode>>('workflow', 'get-node', '--project-key', project,
+      '--work-item-id', String(id), '--need-sub-task', 'true', '--params', JSON.stringify({ page_num: page }))
     if (!response.pagination) throw new MeegleError('流程节点缺少分页信息。')
     nodes.push(...(response.list ?? []))
     if (!response.pagination.has_more) return nodes
@@ -279,11 +280,11 @@ async function readSnapshot(id: string): Promise<Snapshot> {
       url: itemUrl(space, type, itemId), editable: type === 'story',
     }
     if (type === 'issue') return [parent]
-    targets.set(itemId, { project: reference.project_key, id: itemId, type })
+    targets.set(itemId, { project: reference.project_key, id: itemId, type, mode: attr.work_item_mod })
     if (attr.work_item_mod !== '节点流') return [parent]
     let nodes: WorkflowNode[]
     try {
-      nodes = await workflow(reference)
+      nodes = await readWorkflow(reference.project_key, reference.id)
     } catch {
       warnings.push('需求 #' + itemId + ' 的子任务读取失败。')
       return [parent]
@@ -330,15 +331,37 @@ async function getSnapshot(id: string, refresh = false) {
   const cached = snapshotCache.get(id)
   if (!refresh && cached && cached.expires > Date.now()) return cached.snapshot
   const pending = readSnapshot(id).then(snapshot => {
-    snapshotCache.set(id, { snapshot, expires: Date.now() + 30_000 })
+    if (inFlight.get(id) === pending) snapshotCache.set(id, { snapshot, expires: Date.now() + 30_000 })
     return snapshot
-  }).finally(() => inFlight.delete(id))
+  }).finally(() => {
+    if (inFlight.get(id) === pending) inFlight.delete(id)
+  })
   inFlight.set(id, pending)
   return pending
 }
 
 export async function readBoard(id: string, refresh: boolean) {
   return (await getSnapshot(id, refresh)).board
+}
+
+export async function actionTarget(iterationId: string, itemId: string) {
+  const snapshot = await getSnapshot(iterationId)
+  const item = snapshot.board.items.find(candidate => candidate.id === itemId)
+  const target = snapshot.targets.get(itemId)
+  if (!item || !target) throw new MeegleError('工作项不在此迭代可操作的范围内。', 404)
+  return target
+}
+
+export async function withItemWrite<T>(iterationId: string, itemId: string, operation: () => Promise<T>) {
+  if (pendingWrites.has(itemId)) throw new MeegleError('该需求正在同步，请稍后再试。', 409)
+  pendingWrites.add(itemId)
+  try {
+    return await operation()
+  } finally {
+    snapshotCache.delete(iterationId)
+    inFlight.delete(iterationId)
+    pendingWrites.delete(itemId)
+  }
 }
 
 function scheduleMilliseconds(schedule: ScheduleChange['after']) {
@@ -352,12 +375,10 @@ export async function updateSchedule(change: ScheduleChange) {
   const snapshot = await getSnapshot(change.iterationId)
   const target = snapshot.targets.get(change.itemId)
   if (!target) throw new MeegleError('该工作项不在可调整的迭代范围内。', 404)
-  if (pendingWrites.has(target.id)) throw new MeegleError('该工作项正在同步，请稍后再试。', 409)
-  pendingWrites.add(target.id)
   const key = scheduleKeys[target.type]
   const args = ['--project-key', target.project]
   const read = async () => scheduleOf(field(await itemDetail(target.id, target.project, [key]), key))
-  try {
+  return withItemWrite(change.iterationId, target.parentId ?? target.id, async () => {
     const current = await read()
     if (sameSchedule(current, change.after)) return current
     if (!sameSchedule(current, change.before)) {
@@ -376,8 +397,5 @@ export async function updateSchedule(change: ScheduleChange) {
     const saved = await read()
     if (!sameSchedule(saved, change.after)) throw new MeegleError('飞书项目回读的日期与提交日期不一致。请刷新核对。', 409)
     return saved
-  } finally {
-    snapshotCache.delete(change.iterationId)
-    pendingWrites.delete(target.id)
-  }
+  })
 }

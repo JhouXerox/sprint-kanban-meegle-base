@@ -1,4 +1,4 @@
-import type { Board, Iteration, Schedule, ScheduleChange } from './model'
+import type { Board, Iteration, Schedule, ScheduleChange, WorkItemAction, WorkItemActions } from './model'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch('/api/meegle' + path, init)
@@ -22,5 +22,18 @@ export function fetchBoard(iteration: string, signal: AbortSignal, refresh: bool
 export function saveSchedule(change: ScheduleChange) {
   return request<Schedule>('/schedule', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
+  })
+}
+
+export function fetchWorkItemActions(iteration: string, item: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ iteration, item })
+  return request<WorkItemActions>('/work-item-actions?' + query.toString(), { signal })
+}
+
+export function submitWorkItemAction(iterationId: string, itemId: string, action: WorkItemAction) {
+  return request<{ message: string }>('/work-item-actions', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ iterationId, itemId, action: action.kind === 'delete-task' ? { ...action, confirmed: true } : action }),
   })
 }

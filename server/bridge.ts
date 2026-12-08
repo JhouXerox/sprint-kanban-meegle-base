@@ -1,8 +1,9 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Connect, Plugin } from 'vite'
-import type { Schedule, ScheduleChange } from '../src/model.ts'
+import type { Schedule, ScheduleChange, WorkItemAction } from '../src/model.ts'
 import { MeegleError } from './cli.ts'
 import { listIterations, readBoard, updateSchedule, validId } from './meegle.ts'
+import { performWorkItemAction, readWorkItemActions } from './work-item-actions.ts'
 
 function send(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, {
@@ -41,28 +42,58 @@ function isSchedule(value: unknown): value is Schedule {
   return (start === null || validDay(start)) && (end === null || validDay(end))
 }
 
-async function scheduleChange(request: IncomingMessage, origin: string): Promise<ScheduleChange> {
+async function jsonBody(request: IncomingMessage, origin: string): Promise<unknown> {
   if (request.headers.origin !== origin || !/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] || '')) {
-    throw new MeegleError('排期修改必须从本机看板提交。', 403)
+    throw new MeegleError('修改必须从本机看板提交。', 403)
   }
   let body = ''
   request.setEncoding('utf8')
   for await (const chunk of request) {
     body += chunk
-    if (body.length > 4096) throw new MeegleError('排期请求过大。', 413)
+    if (body.length > 4096) throw new MeegleError('修改请求过大。', 413)
   }
   let requestBody: unknown
   try {
     requestBody = JSON.parse(body)
   } catch {
-    throw new MeegleError('排期请求必须是 JSON。', 400)
+    throw new MeegleError('修改请求必须是 JSON。', 400)
   }
-  const change = requestBody as Partial<ScheduleChange> | null
+  return requestBody
+}
+
+async function scheduleChange(request: IncomingMessage, origin: string): Promise<ScheduleChange> {
+  const change = await jsonBody(request, origin) as Partial<ScheduleChange> | null
   if (!change || !validId(change.iterationId) || !validId(change.itemId) || !isSchedule(change.before) ||
       !validDay(change.after?.start) || !validDay(change.after?.end) || change.after.start > change.after.end) {
     throw new MeegleError('必须指定有效的工作项和起止日期。', 400)
   }
   return change as ScheduleChange
+}
+
+function nodeKey(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-z0-9_-]{1,128}$/i.test(value)
+}
+
+async function itemAction(request: IncomingMessage, origin: string) {
+  const body = await jsonBody(request, origin) as { iterationId?: unknown; itemId?: unknown; action?: unknown } | null
+  if (!body || !validId(body.iterationId) || !validId(body.itemId) ||
+      !body.action || typeof body.action !== 'object') {
+    throw new MeegleError('请选择迭代和工作项。', 400)
+  }
+  const input = body.action as Record<string, unknown>
+  const reason = typeof input.reason === 'string' ? input.reason.trim() || undefined : undefined
+  let action: WorkItemAction
+  if (input.kind === 'create-task' && nodeKey(input.nodeKey) && typeof input.name === 'string' && input.name.trim()) {
+    action = { kind: 'create-task', nodeKey: input.nodeKey, name: input.name.trim() }
+  } else if (input.kind === 'delete-task' && input.confirmed === true) {
+    action = { kind: 'delete-task', reason }
+  } else if (input.kind === 'transition' && (input.action === 'confirm' || input.action === 'rollback') &&
+      (input.nodeKey === undefined || nodeKey(input.nodeKey))) {
+    action = { kind: 'transition', action: input.action, nodeKey: input.nodeKey, reason }
+  } else {
+    throw new MeegleError('请选择有效的工作项操作。删除任务前须确认。', 400)
+  }
+  return performWorkItemAction(body.iterationId, body.itemId, action)
 }
 
 function install(middlewares: Connect.Server) {
@@ -78,6 +109,13 @@ function install(middlewares: Connect.Server) {
         send(response, 200, await readBoard(id, url.searchParams.get('refresh') === '1'))
       } else if (request.method === 'POST' && url.pathname === '/schedule') {
         send(response, 200, await updateSchedule(await scheduleChange(request, origin)))
+      } else if (request.method === 'GET' && url.pathname === '/work-item-actions') {
+        const iterationId = url.searchParams.get('iteration')
+        const itemId = url.searchParams.get('item')
+        if (!validId(iterationId) || !validId(itemId)) throw new MeegleError('请选择迭代和工作项。', 400)
+        send(response, 200, await readWorkItemActions(iterationId, itemId))
+      } else if (request.method === 'POST' && url.pathname === '/work-item-actions') {
+        send(response, 200, await itemAction(request, origin))
       } else {
         send(response, 404, { error: '接口不存在。' })
       }

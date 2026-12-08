@@ -55,6 +55,20 @@ export interface RequiredSchedule {
   end: string
 }
 
+export type FlowAction = 'confirm' | 'rollback'
+
+export interface WorkItemActions {
+  transitions: { action: FlowAction; nodeKey?: string; label: string }[]
+  taskNodes: { key: string; name: string }[]
+  deleteTask: boolean
+  planNotice?: string
+}
+
+export type WorkItemAction =
+  | { kind: 'transition'; action: FlowAction; nodeKey?: string; reason?: string }
+  | { kind: 'create-task'; nodeKey: string; name: string }
+  | { kind: 'delete-task'; reason?: string }
+
 export function dayAtShanghai(value: number | Date) {
   const timestamp = typeof value === 'number' ? value : value.getTime()
   return new Date(timestamp + 8 * 3_600_000).toISOString().slice(0, 10)

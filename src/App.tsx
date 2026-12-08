@@ -7,11 +7,12 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { fetchBoard, fetchIterations, saveSchedule } from './api'
+import { fetchBoard, fetchIterations, saveSchedule, submitWorkItemAction } from './api'
 import { Gantt } from './features/gantt'
 import { IterationProgress, Kanban, People, RiskQueue } from './features/views'
+import { WorkItemOperations } from './features/work-item-actions'
 import { dayAtShanghai, getRisks, sameSchedule, shortDate } from './model'
-import type { Board, Iteration, Kind, RequiredSchedule, ScheduleChange, WorkItem } from './model'
+import type { Board, Iteration, Kind, RequiredSchedule, ScheduleChange, WorkItem, WorkItemAction } from './model'
 import './App.css'
 
 const views = [
@@ -41,7 +42,7 @@ function Drawer({ code, title, children, footer, close }: {
   code: string; title: string; children: ReactNode; footer?: ReactNode; close: () => void
 }) {
   return <Dialog open onOpenChange={open => { if (!open) close() }}>
-    <DialogContent className="drawer-panel" showCloseButton={false}>
+    <DialogContent className="drawer-panel top-0 right-0 left-auto translate-x-0 translate-y-0" showCloseButton={false}>
       <div className="drawer-header">
         <DialogDescription className="drawer-code">{code}</DialogDescription>
         <button className="drawer-close" type="button" aria-label="关闭详情" onClick={close}><X size={14} /></button>
@@ -58,10 +59,11 @@ function Drawer({ code, title, children, footer, close }: {
   </Dialog>
 }
 
-function Detail({ item, parent, today, busy, close, apply, jump }: {
-  item: WorkItem; parent?: WorkItem; today: string; busy: boolean
+function Detail({ item, parent, tasks, today, busy, iterationId, revision, close, apply, jump, openTask, submit }: {
+  item: WorkItem; parent?: WorkItem; tasks: WorkItem[]; today: string; busy: boolean
+  iterationId: string; revision: number
   close: () => void; apply: (item: WorkItem, after: RequiredSchedule) => void
-  jump: () => void
+  jump: () => void; openTask: (id: string) => void; submit: (action: WorkItemAction) => Promise<void>
 }) {
   const [dateError, setDateError] = useState('')
   const save = (event: FormEvent<HTMLFormElement>) => {
@@ -79,15 +81,25 @@ function Detail({ item, parent, today, busy, close, apply, jump }: {
   const risks = getRisks(item, today)
   return <Drawer code={item.kind + ' · #' + item.id} title={item.title} close={close}
     footer={<Button className="btn-secondary" variant="outline" onClick={jump}>在甘特图中查看</Button>}>
+    {item.kind !== '缺陷' ? <WorkItemOperations item={item} iterationId={iterationId}
+      revision={revision} busy={busy} submit={submit} /> : null}
     <dl className="drawer-grid">
       <dt className="drawer-label">责任人</dt><dd className="drawer-val"><People item={item} /></dd>
       <dt className="drawer-label">看板阶段</dt><dd className="drawer-val">{item.stage}</dd>
       <dt className="drawer-label">飞书状态</dt><dd className="drawer-val">{item.status || '—'}</dd>
       <dt className="drawer-label">流程节点</dt><dd className="drawer-val">{item.nodes.join('、') || '—'}</dd>
-      {parent ? <><dt className="drawer-label">所属需求</dt><dd className="drawer-val">{parent.title}</dd></> : null}
+      {parent ? <><dt className="drawer-label">所属需求</dt><dd className="drawer-val">
+        <button type="button" className="source-link" onClick={() => openTask(parent.id)}>{parent.title}</button>
+      </dd></> : null}
       <dt className="drawer-label">计划日期</dt><dd className="drawer-val">{item.schedule.start || '—'} 至 {item.schedule.end || '—'}</dd>
       <dt className="drawer-label">风险</dt><dd className="drawer-val">{risks.join('、') || '—'}</dd>
     </dl>
+    {tasks.length ? <div className="drawer-child-list">
+      <h3>任务 · {tasks.length} 项</h3>
+      {tasks.map(task => <button key={task.id} type="button" onClick={() => openTask(task.id)}>
+        <span>{task.title}</span><span className="drawer-label">{task.status}</span>
+      </button>)}
+    </div> : null}
     {item.editable ? <form className="detail-form" onSubmit={save} onChange={() => setDateError('')}>
       <label>计划开始日<Input className="select-input" aria-label="计划开始日" name="start" type="date" required defaultValue={item.schedule.start ?? ''} /></label>
       <label>计划结束日<Input className="select-input" aria-label="计划结束日" name="end" type="date" required defaultValue={item.schedule.end ?? ''} /></label>
@@ -247,6 +259,26 @@ function App() {
     setSyncErrors([])
   }
 
+  async function submitAction(item: WorkItem, action: WorkItemAction) {
+    if (writing.current || boardPending) throw new Error('看板正在同步，请稍后操作。')
+    writing.current = true
+    setBusy(true)
+    try {
+      const result = await submitWorkItemAction(iterationId, item.id, action)
+      if (action.kind === 'delete-task') {
+        setDetailId(current => current === item.id ? undefined : current)
+        setSnapshot(current => current?.iteration.id === iterationId
+          ? { ...current, items: current.items.filter(row => row.id !== item.id) } : current)
+        setDrafts(current => Object.fromEntries(Object.entries(current).filter(([, draft]) => draft.itemId !== item.id)))
+      }
+      setFeedback(result.message)
+      refresh()
+    } finally {
+      writing.current = false
+      setBusy(false)
+    }
+  }
+
   async function sync() {
     if (writing.current || !activeDrafts.length) return
     writing.current = true
@@ -384,7 +416,10 @@ function App() {
     </div>
     <p className={'toast' + (feedback ? ' is-visible' : '')} role="status" aria-live="polite">{feedback}</p>
     {detail ? <Detail key={detail.id} item={detail} parent={all.find(item => item.id === detail.parentId)}
-      today={today} busy={busy} close={() => setDetailId(undefined)} apply={apply} jump={() => jumpToGantt(detail)} /> : null}
+      tasks={all.filter(item => item.parentId === detail.id)}
+      today={today} busy={busy || boardPending} iterationId={iterationId} revision={boardRefresh}
+      close={() => setDetailId(undefined)} apply={apply} jump={() => jumpToGantt(detail)} openTask={setDetailId}
+      submit={action => submitAction(detail, action)} /> : null}
     {showDataSpec ? <Drawer code="飞书项目" title="数据口径" close={() => setShowDataSpec(false)}>
       <p className="drawer-desc">工作项来自本机 Meegle CLI 读取的迭代快照。任务沿所属需求展示，责任人取该工作项自己的名单。</p>
       <dl className="drawer-grid">
