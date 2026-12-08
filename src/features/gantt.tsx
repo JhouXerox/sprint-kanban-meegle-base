@@ -307,7 +307,7 @@ function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps
       onPointerCancel={event => finish(event, false)} onLostPointerCapture={event => finish(event, false)}
       onKeyDown={event => handleKey(event, edge)} />
 
-  return <div className={'timeline-bar gantt-bar bar-' + kind + (drafted ? ' is-draft' : '') + (preview ? ' is-dragging' : '')}
+  return <div className={'timeline-bar gantt-bar' + (drafted ? ' is-draft' : '') + (preview ? ' is-dragging' : '')}
     data-kind={kind} data-editable={editable} data-preview={Boolean(preview)} data-work-item={item.id} style={barStyle(start, end)}>
     {editable && original.start >= days[0] ? grip('start') : null}
     <button type="button" className="timeline-bar-open" data-movable={movable}

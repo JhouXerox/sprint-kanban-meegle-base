@@ -1153,25 +1153,25 @@ select:focus-visible,
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
 }
 
-.gantt-bar.bar-plan {
+.gantt-bar[data-kind="planned"] {
   background: var(--gantt-bar-plan-bg);
   border-color: var(--gantt-bar-plan-border);
   color: var(--gantt-bar-plan-ink);
 }
 
-.gantt-bar.bar-done {
+.gantt-bar[data-kind="done"] {
   background: var(--gantt-bar-done-bg);
   border-color: var(--gantt-bar-done-border);
   color: var(--gantt-bar-done-ink);
 }
 
-.gantt-bar.bar-risk {
+.gantt-bar[data-kind="risk"] {
   background: var(--gantt-bar-risk-bg);
   border-color: var(--gantt-bar-risk-border);
   color: var(--gantt-bar-risk-ink);
 }
 
-.gantt-bar.bar-dashed {
+.gantt-bar[data-kind="dashed"] {
   background: var(--bg-surface);
   border: 1px dashed var(--border-dashed);
   color: var(--ink-faint);
