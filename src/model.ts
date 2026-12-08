@@ -13,6 +13,9 @@ export interface Owner {
   name: string
 }
 
+export type RequirementRole = 'backend' | 'testing'
+export type RequirementRoles = Record<RequirementRole, Owner[]>
+
 export interface Iteration {
   id: string
   title: string
@@ -26,6 +29,7 @@ export interface WorkItem {
   stage: Stage
   status: string
   owners: Owner[]
+  requirementRoles?: RequirementRoles
   nodes: string[]
   priority: string | null
   estimate?: { points: number; source: 'task' | 'nodes' }

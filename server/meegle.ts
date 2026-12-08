@@ -1,5 +1,5 @@
 import { dayAtShanghai, sameSchedule } from '../src/model.ts'
-import type { Board, Iteration, Owner, Schedule, ScheduleChange, ScheduleWriteResult, Stage, WorkItem } from '../src/model.ts'
+import type { Board, Iteration, Owner, RequirementRoles, Schedule, ScheduleChange, ScheduleWriteResult, Stage, WorkItem } from '../src/model.ts'
 import { cli, mapLimit, MeegleError, requireFeishuSession } from './cli.ts'
 import { settings } from './settings.ts'
 
@@ -11,6 +11,11 @@ interface Member {
   name?: string
 }
 
+interface WorkItemRole {
+  name?: string
+  members?: Member[]
+}
+
 interface WorkItemResult {
   work_item_attribute: {
     work_item_id: string
@@ -19,6 +24,7 @@ interface WorkItemResult {
     work_item_status?: { name?: string; key?: string }
     owned_project?: { simple_name?: string; key?: string }
     work_item_type?: { key?: string }
+    role_members?: WorkItemRole[]
   }
   work_item_current_node?: Array<{ name: string; owners?: Member[] }>
   work_item_fields?: Array<{ key: string; value: unknown }>
@@ -215,6 +221,17 @@ function ownersFrom(members: Member[]): Owner[] {
   return [...owners.values()]
 }
 
+function requirementRoles(roles: WorkItemRole[]): RequirementRoles {
+  const backend: Member[] = []
+  const testing: Member[] = []
+  for (const role of roles) {
+    const name = role.name ?? ''
+    if (/测试|QA/i.test(name)) testing.push(...(role.members ?? []))
+    else if (/后端|服务端/.test(name)) backend.push(...(role.members ?? []))
+  }
+  return { backend: ownersFrom(backend), testing: ownersFrom(testing) }
+}
+
 function taskOwners(value: string | undefined): Owner[] {
   if (!value) return []
   try {
@@ -229,11 +246,14 @@ async function resolveOwners(items: WorkItem[], warnings: string[]) {
   const { projectKey } = settings()
   const names = new Map<string, string>()
   const ids = new Set<string>()
-  for (const { owners } of items) {
-    for (const owner of owners) {
-      if (owner.name) names.set(owner.id, owner.name)
-      else if (/^\d{1,32}$/.test(owner.id)) ids.add(owner.id)
-    }
+  const people = items.flatMap(item => [
+    ...item.owners,
+    ...(item.requirementRoles?.backend ?? []),
+    ...(item.requirementRoles?.testing ?? []),
+  ])
+  for (const owner of people) {
+    if (owner.name) names.set(owner.id, owner.name)
+    else if (/^\d{1,32}$/.test(owner.id)) ids.add(owner.id)
   }
   const missing = [...ids].filter(id => !names.has(id))
   const batches = Array.from({ length: Math.ceil(missing.length / 20) }, (_, index) => missing.slice(index * 20, (index + 1) * 20))
@@ -244,13 +264,11 @@ async function resolveOwners(items: WorkItem[], warnings: string[]) {
     if (name) names.set(person.user_key, name)
   }
   const unresolved = new Set<string>()
-  for (const { owners } of items) {
-    for (const owner of owners) {
-      owner.name ||= names.get(owner.id) || owner.id
-      if (owner.name === owner.id) unresolved.add(owner.id)
-    }
+  for (const owner of people) {
+    owner.name ||= names.get(owner.id) || owner.id
+    if (owner.name === owner.id) unresolved.add(owner.id)
   }
-  if (unresolved.size) warnings.push(unresolved.size + ' 位责任人的名称未读到。已显示标识。')
+  if (unresolved.size) warnings.push(unresolved.size + ' 位人员的名称未读到。已显示标识。')
 }
 
 async function readSnapshot(id: string): Promise<Snapshot> {
@@ -287,6 +305,7 @@ async function readSnapshot(id: string): Promise<Snapshot> {
       url: itemUrl(space, type, itemId), editable: type === 'story',
     }
     if (type === 'issue') return [parent]
+    if (Array.isArray(attr.role_members)) parent.requirementRoles = requirementRoles(attr.role_members)
     targets.set(itemId, { project: reference.project_key, id: itemId, type, mode: attr.work_item_mod })
     if (attr.work_item_mod !== '节点流') return [parent]
     let nodes: WorkflowNode[]

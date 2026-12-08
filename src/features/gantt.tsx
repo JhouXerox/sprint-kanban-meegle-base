@@ -5,7 +5,7 @@ import { ArrowDown, ArrowUp, ChevronDown, Copy } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { getRisks, hasDates, sameSchedule, shortDate } from '../model'
-import type { RequiredSchedule, Schedule, WorkItem } from '../model'
+import type { Owner, RequirementRole, RequiredSchedule, Schedule, WorkItem } from '../model'
 import { GanttColumnWidth } from './gantt-column-width'
 import { copyGanttImage } from './gantt-screenshot'
 import { People } from './views'
@@ -29,10 +29,20 @@ const checkOptions = [
   { value: 'today', label: '今日到期' },
   { value: 'upcoming', label: '未来 7 天到期' },
 ] as const
+const roleControls = [
+  { role: 'backend', label: '后端人员' },
+  { role: 'testing', label: '测试人员' },
+] as const
 type OrderKey = typeof orderOptions[number]['value']
 type CheckScope = typeof checkOptions[number]['value']
 type CheckStatus = Exclude<CheckScope, 'all' | 'attention'>
-interface GanttPreferences { order: OrderKey; descending: boolean; check: CheckScope }
+interface GanttPreferences {
+  order: OrderKey
+  descending: boolean
+  check: CheckScope
+  backend: string
+  testing: string
+}
 type Edge = 'start' | 'end'
 type DragMode = Edge | 'move'
 const edgeName = { start: '开始', end: '结束' } as const
@@ -42,7 +52,7 @@ function byName(a: WorkItem, b: WorkItem) {
 }
 
 function readPreferences(): GanttPreferences {
-  const defaults: GanttPreferences = { order: 'name', descending: false, check: 'all' }
+  const defaults: GanttPreferences = { order: 'name', descending: false, check: 'all', backend: 'all', testing: 'all' }
   try {
     const saved = JSON.parse(window.localStorage.getItem(preferenceKey) || 'null') as Partial<GanttPreferences> | null
     if (!saved) return defaults
@@ -50,10 +60,20 @@ function readPreferences(): GanttPreferences {
       order: orderOptions.find(option => option.value === saved.order)?.value ?? defaults.order,
       descending: saved.descending === true,
       check: checkOptions.find(option => option.value === saved.check)?.value ?? defaults.check,
+      backend: typeof saved.backend === 'string' ? saved.backend : defaults.backend,
+      testing: typeof saved.testing === 'string' ? saved.testing : defaults.testing,
     }
   } catch {
     return defaults
   }
+}
+
+function requirementPeople(requirements: Iterable<WorkItem>, role: RequirementRole) {
+  const people = new Map<string, Owner>()
+  for (const requirement of requirements) {
+    for (const member of requirement.requirementRoles?.[role] ?? []) people.set(member.id, member)
+  }
+  return [...people.values()].sort((a, b) => titleOrder.compare(a.name, b.name) || a.id.localeCompare(b.id))
 }
 
 function checkStatus(item: WorkItem, today: string, endOfReview: string): CheckStatus | undefined {
@@ -406,7 +426,7 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const [preferences, setPreferences] = useState(() => {
     const saved = readPreferences()
-    return focusItem ? { ...saved, check: 'all' as const } : saved
+    return focusItem ? { ...saved, check: 'all' as const, backend: 'all', testing: 'all' } : saved
   })
   const [copying, setCopying] = useState(false)
   const [copyStatus, setCopyStatus] = useState('')
@@ -432,13 +452,24 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
   }
 
   const { order, descending, check } = preferences
+  const requirements = new Map(all.filter(item => item.kind === '需求').map(item => [item.id, item]))
+  const roleOptions = roleControls.map(control => {
+    const people = requirementPeople(requirements.values(), control.role)
+    const selected = preferences[control.role]
+    return { ...control, people, selected: people.some(person => person.id === selected) ? selected : 'all' }
+  })
+  const activeRoles = roleOptions.filter(control => control.selected !== 'all')
+  const roleScoped = activeRoles.length ? items.filter(item => {
+    const requirement = item.kind === '需求' ? item : requirements.get(item.parentId ?? '')
+    return activeRoles.every(({ role, selected }) => requirement?.requirementRoles?.[role].some(person => person.id === selected))
+  }) : items
   const endOfReview = addDays(today, reviewDays)
   const reviewStatus = new Map<string, CheckStatus>()
-  for (const item of items) {
+  for (const item of roleScoped) {
     const status = checkStatus(item, today, endOfReview)
     if (status) reviewStatus.set(item.id, status)
   }
-  const shown = check === 'all' ? items : items.filter(item => {
+  const shown = check === 'all' ? roleScoped : roleScoped.filter(item => {
     const status = reviewStatus.get(item.id)
     return check === 'attention' ? Boolean(status) : status === check
   })
@@ -480,7 +511,7 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
     if (order === 'name') return byName(a, b) * (descending ? -1 : 1)
     return compareDates(a.schedule[order], b.schedule[order], descending) || byName(a, b)
   }
-  const parents = all.filter(item => item.kind === '需求' && (matched.has(item.id) || children.has(item.id)))
+  const parents = [...requirements.values()].filter(item => matched.has(item.id) || children.has(item.id))
   const groupDates = new Map<string, string>()
   if (order !== 'name') {
     for (const parent of parents) {
@@ -602,6 +633,19 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
           <SelectContent>{checkOptions.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
         </Select>
       </label>
+      {roleOptions.map(({ role, label, people, selected }) => <label key={role} className="gantt-view-field">
+        <span>{label}</span>
+        <Select value={selected} disabled={!people.length} onValueChange={value => {
+          changePreferences({ ...preferences, [role]: value })
+          setCollapsed(new Set())
+        }}>
+          <SelectTrigger className="select-input" aria-label={label}><SelectValue /></SelectTrigger>
+          <SelectContent>
+            <SelectItem value="all">全部{label}</SelectItem>
+            {people.map(person => <SelectItem key={person.id} value={person.id}>{person.name}</SelectItem>)}
+          </SelectContent>
+        </Select>
+      </label>)}
       {check !== 'all' ? <span className="gantt-review-count" role="status">{shown.length} 项任务</span> : null}
     </div>
     <div className="gantt-legend-bar">
