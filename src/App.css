@@ -1571,6 +1571,8 @@ select:focus-visible,
 }
 .timeline-grip:focus-visible { outline-offset: -1px; }
 .gantt-bar[data-editable="true"] .timeline-bar-open { margin-inline: 4px; }
+.timeline-bar-open[data-movable="true"] { cursor: grab; touch-action: pan-y; }
+.gantt-bar.is-dragging .timeline-bar-open[data-movable="true"] { cursor: grabbing; }
 .timeline-message {
   position: absolute;
   inset: 0 auto 0 10px;

@@ -9,7 +9,9 @@ import { People } from './views'
 
 const msPerDay = 86_400_000
 const iterationPaddingDays = 15
+const dragThresholdPx = 4
 type Edge = 'start' | 'end'
+type DragMode = Edge | 'move'
 const edgeName = { start: '开始', end: '结束' } as const
 
 function addDays(day: string, count: number) {
@@ -34,6 +36,19 @@ function calendar(items: WorkItem[], iteration: Schedule, today: string) {
 function updateEdge(plan: RequiredSchedule, edge: Edge, date: string): RequiredSchedule {
   if (edge === 'start') return { start: date <= plan.end ? date : plan.end, end: plan.end }
   return { start: plan.start, end: date >= plan.start ? date : plan.start }
+}
+
+function moveLimits(plan: RequiredSchedule, days: string[]) {
+  const distance = (to: string, from: string) => Math.round((Date.parse(to) - Date.parse(from)) / msPerDay)
+  return {
+    min: Math.min(0, distance(days[0], plan.start)),
+    max: Math.max(0, distance(days.at(-1)!, plan.end)),
+  }
+}
+
+function movePlan(plan: RequiredSchedule, offset: number, limits: ReturnType<typeof moveLimits>): RequiredSchedule {
+  const shift = Math.max(limits.min, Math.min(limits.max, offset))
+  return { start: addDays(plan.start, shift), end: addDays(plan.end, shift) }
 }
 
 function barStyle(start: number, end: number): CSSProperties {
@@ -67,10 +82,13 @@ function scrollDuringDrag(timeline: Timeline, clientX: number) {
 }
 
 interface Drag {
-  edge: Edge
+  mode: DragMode
   pointer: number
   result: RequiredSchedule
   timeline: Timeline
+  anchor: number
+  originX: number
+  moved: boolean
 }
 
 interface BarProps {
@@ -122,7 +140,7 @@ function UnscheduledTask({ item, days, open, apply }: Pick<BarProps, 'item' | 'd
 
   function rangeAt(active: RangeDrag, clientX: number) {
     const index = dayIndexAt(active.timeline, clientX, days.length)
-    if (index !== active.anchor || Math.abs(clientX - active.originX) >= 4) active.moved = true
+    if (index !== active.anchor || Math.abs(clientX - active.originX) >= dragThresholdPx) active.moved = true
     return { start: Math.min(index, active.anchor), end: Math.max(index, active.anchor) }
   }
 
@@ -184,6 +202,7 @@ function UnscheduledTask({ item, days, open, apply }: Pick<BarProps, 'item' | 'd
 
 function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps) {
   const drag = useRef<Drag | null>(null)
+  const suppressClick = useRef(false)
   const [preview, setPreview] = useState<RequiredSchedule | null>(null)
   const [point, setPoint] = useState<DragPoint | null>(null)
   if (!hasDates(item.schedule)) {
@@ -205,30 +224,42 @@ function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps
   const kind = item.stage === '已终止' ? 'dashed' : item.stage === '已完成' ? 'done'
     : risks.some(risk => risk === '阻塞' || risk === '逾期' || risk === '节点延期') ? 'risk' : 'planned'
   const editable = item.editable && !busy
+  const limits = moveLimits(original, days)
+  const movable = editable && (limits.min < 0 || limits.max > 0)
 
-  function begin(event: PointerEvent<HTMLButtonElement>, edge: Edge) {
+  function begin(event: PointerEvent<HTMLButtonElement>, mode: DragMode) {
     if (event.button !== 0 || drag.current) return
     const timeline = timelineFor(event.currentTarget)
     if (!timeline) return
     event.preventDefault()
     event.currentTarget.setPointerCapture(event.pointerId)
     event.currentTarget.focus({ preventScroll: true })
-    drag.current = { edge, pointer: event.pointerId, result: original, timeline }
-    setPreview(original)
-    setPoint({ x: event.clientX, y: event.clientY })
+    drag.current = {
+      mode, pointer: event.pointerId, result: original, timeline,
+      anchor: dayIndexAt(timeline, event.clientX, days.length), originX: event.clientX, moved: mode !== 'move',
+    }
+    if (mode === 'move') suppressClick.current = false
+    else {
+      setPreview(original)
+      setPoint({ x: event.clientX, y: event.clientY })
+    }
   }
 
   function nextAt(active: Drag, clientX: number) {
-    return updateEdge(original, active.edge, days[dayIndexAt(active.timeline, clientX, days.length)])
+    const day = dayIndexAt(active.timeline, clientX, days.length)
+    return active.mode === 'move' ? movePlan(original, day - active.anchor, limits)
+      : updateEdge(original, active.mode, days[day])
   }
 
   function move(event: PointerEvent<HTMLButtonElement>) {
     const active = drag.current
     if (!active || event.pointerId !== active.pointer) return
+    if (!active.moved && Math.abs(event.clientX - active.originX) < dragThresholdPx) return
+    active.moved = true
     scrollDuringDrag(active.timeline, event.clientX)
     const next = nextAt(active, event.clientX)
     setPoint({ x: event.clientX, y: event.clientY })
-    if (!sameSchedule(active.result, next)) {
+    if (active.result === original || !sameSchedule(active.result, next)) {
       active.result = next
       setPreview(next)
     }
@@ -239,15 +270,19 @@ function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps
     if (!active || active.pointer !== event.pointerId) return
     drag.current = null
     setPreview(null)
-    if (commit) {
+    if (commit && Math.abs(event.clientX - active.originX) >= dragThresholdPx) active.moved = true
+    if (active.mode === 'move') suppressClick.current = active.moved || !commit
+    if (commit && active.moved) {
       const next = nextAt(active, event.clientX)
       if (!sameSchedule(original, next)) apply(item, next)
     }
   }
 
-  function handleKey(event: KeyboardEvent<HTMLButtonElement>, edge: Edge) {
+  function handleKey(event: KeyboardEvent<HTMLButtonElement>, mode: DragMode) {
     if (event.key === 'Escape' && drag.current) {
+      event.preventDefault()
       const pointer = drag.current.pointer
+      if (drag.current.mode === 'move') suppressClick.current = true
       drag.current = null
       setPreview(null)
       if (event.currentTarget.hasPointerCapture(pointer)) event.currentTarget.releasePointerCapture(pointer)
@@ -256,11 +291,11 @@ function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps
     if (drag.current || event.altKey || event.ctrlKey || event.metaKey ||
         (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return
     event.preventDefault()
-    const index = days.indexOf(original[edge]) + (event.key === 'ArrowLeft' ? -1 : 1)
-    if (days[index]) {
-      const next = updateEdge(original, edge, days[index])
-      if (!sameSchedule(original, next)) apply(item, next)
-    }
+    const offset = event.key === 'ArrowLeft' ? -1 : 1
+    const date = mode === 'move' ? undefined : days[days.indexOf(original[mode]) + offset]
+    const next = mode === 'move' ? movePlan(original, offset, limits)
+      : date ? updateEdge(original, mode, date) : original
+    if (!sameSchedule(original, next)) apply(item, next)
   }
 
   const grip = (edge: Edge) =>
@@ -275,8 +310,19 @@ function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps
   return <div className={'timeline-bar gantt-bar bar-' + kind + (drafted ? ' is-draft' : '') + (preview ? ' is-dragging' : '')}
     data-kind={kind} data-editable={editable} data-preview={Boolean(preview)} data-work-item={item.id} style={barStyle(start, end)}>
     {editable && original.start >= days[0] ? grip('start') : null}
-    <button type="button" className="timeline-bar-open" onClick={() => open(item)}
-      aria-label={'查看 ' + item.title + '，计划 ' + plan.start + ' 至 ' + plan.end}>
+    <button type="button" className="timeline-bar-open" data-movable={movable}
+      title={movable ? '拖动平移，单击查看详情' : undefined}
+      aria-label={'查看 ' + item.title + '，计划 ' + plan.start + ' 至 ' + plan.end + (movable ? '，可平移' : '')}
+      onPointerDown={movable ? event => begin(event, 'move') : undefined}
+      onPointerMove={movable ? move : undefined}
+      onPointerUp={movable ? event => finish(event, true) : undefined}
+      onPointerCancel={movable ? event => finish(event, false) : undefined}
+      onLostPointerCapture={movable ? event => finish(event, false) : undefined}
+      onKeyDown={movable ? event => handleKey(event, 'move') : undefined}
+      onClick={event => {
+        if (!suppressClick.current || event.detail === 0) open(item)
+        suppressClick.current = false
+      }}>
       {shortDate(plan.start)}{plan.start !== plan.end ? '–' + shortDate(plan.end) : ''}
     </button>
     {editable && original.end <= last ? grip('end') : null}
@@ -405,7 +451,7 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
         {iterationStart ? <span className="legend-item"><span className="legend-swatch swatch-iter" />
           迭代 {shortDate(iterationStart)}–{shortDate(iteration.end)}</span> : null}
       </div>
-      <span>拖动时间条两端调整日期 · 排期不完整的任务可在空白日期格拖选起止日</span>
+      <span>拖动时间条中间平移，两端调整天数 · 排期不完整的任务可拖选起止日</span>
     </div>
     {items.length ? <section ref={viewport} className="gantt-scroll-wrap gantt-viewport" aria-label="迭代排期时间轴" tabIndex={0}>
       <div className="gantt-table">
