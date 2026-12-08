@@ -7,7 +7,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/compone
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { fetchBoard, fetchIterations, saveSchedule, submitWorkItemAction } from './api'
+import { fetchBoard, fetchIterations, saveSchedules, submitWorkItemAction } from './api'
 import { Gantt } from './features/gantt'
 import { IterationProgress, Kanban, People, RiskQueue } from './features/views'
 import { WorkItemOperations } from './features/work-item-actions'
@@ -285,27 +285,22 @@ function App() {
     setBusy(true)
     setSyncErrors([])
     setFeedback('')
-    let saved = 0
-    const errors: string[] = []
     try {
-      for (const change of activeDrafts) {
-        try {
-          const schedule = await saveSchedule(change)
-          setSnapshot(current => current?.iteration.id === change.iterationId
-            ? { ...current, items: current.items.map(item => item.id === change.itemId ? { ...item, schedule } : item) }
-            : current)
-          setDrafts(current => {
-            const next = { ...current }
-            delete next[change.iterationId + ':' + change.itemId]
-            return next
-          })
-          saved++
-        } catch (error) {
-          errors.push('#' + change.itemId + ' · ' + (error instanceof Error ? error.message : '写回飞书失败。'))
-        }
+      const results = await saveSchedules(activeDrafts)
+      const saved = new Map(results.flatMap(row => row.schedule ? [[row.itemId, row.schedule] as const] : []))
+      if (saved.size) {
+        setSnapshot(current => current?.iteration.id === iterationId
+          ? { ...current, items: current.items.map(item => {
+            const schedule = saved.get(item.id)
+            return schedule ? { ...item, schedule } : item
+          }) } : current)
+        setDrafts(current => Object.fromEntries(Object.entries(current).filter(([, draft]) =>
+          draft.iterationId !== iterationId || !saved.has(draft.itemId))))
+        setFeedback(saved.size + ' 项排期已写回飞书并通过回读核对。')
       }
-      if (saved) setFeedback(saved + ' 项排期已写回飞书并通过回读核对。')
-      setSyncErrors(errors)
+      setSyncErrors(results.flatMap(row => row.error ? ['#' + row.itemId + ' · ' + row.error] : []))
+    } catch (error) {
+      setSyncErrors([error instanceof Error ? error.message : '写回飞书失败。'])
     } finally {
       writing.current = false
       setBusy(false)

@@ -5,14 +5,21 @@ import { ChevronDown } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { getRisks, hasDates, sameSchedule, shortDate } from '../model'
 import type { RequiredSchedule, Schedule, WorkItem } from '../model'
+import { GanttColumnWidth } from './gantt-column-width'
 import { People } from './views'
 
 const msPerDay = 86_400_000
 const iterationPaddingDays = 15
 const dragThresholdPx = 4
+const titleOrder = new Intl.Collator('zh-CN', { numeric: true })
+const displayedPoints = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 6 })
 type Edge = 'start' | 'end'
 type DragMode = Edge | 'move'
 const edgeName = { start: '开始', end: '结束' } as const
+
+function byName(a: WorkItem, b: WorkItem) {
+  return titleOrder.compare(a.title, b.title) || a.id.localeCompare(b.id)
+}
 
 function addDays(day: string, count: number) {
   return new Date(Date.parse(day) + count * msPerDay).toISOString().slice(0, 10)
@@ -374,9 +381,9 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
     group.push(item)
     children.set(item.parentId, group)
   }
-  const parents = all.filter(item => item.kind === '需求' && (matched.has(item.id) || children.has(item.id)))
+  const parents = all.filter(item => item.kind === '需求' && (matched.has(item.id) || children.has(item.id))).sort(byName)
   const seenParents = new Set(parents.map(item => item.id))
-  const unlinked = items.filter(item => item.kind !== '需求' && (!item.parentId || !seenParents.has(item.parentId)))
+  const unlinked = items.filter(item => item.kind !== '需求' && (!item.parentId || !seenParents.has(item.parentId))).sort(byName)
   const scheduled = items.filter(item => hasDates(item.schedule)).length
   const days = calendar(all, iteration, today)
   const outsideIteration = (day: string) => Boolean(iterationStart && afterIteration && (day < iterationStart || day >= afterIteration))
@@ -410,6 +417,9 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
           <div className="gantt-item-meta"><span className="gantt-code">#{item.id}</span><span>{item.kind}</span>
             <span className="gantt-owner"><People item={item} /></span>
             <span>· {context ? '上级需求' : item.stage}</span>{childCount ? <span>· {childCount} 项任务</span> : null}
+            {item.estimate ? <span className="gantt-estimate" data-estimate-source={item.estimate.source}>
+              {item.estimate.source === 'nodes' ? '节点估分合计' : '估分'} {displayedPoints.format(item.estimate.points)}
+            </span> : null}
             {!context && risks.length ? <span className="gantt-risk">{risks.join('、')}</span> : null}
             {!context && !hasDates(item.schedule) ? <span className="gantt-unscheduled-tag">待排期</span> : null}
           </div>
@@ -440,7 +450,9 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
         </> : null}
         {iterationStart ? <Button variant="outline" className="btn-secondary" onClick={scrollToIteration}>回到迭代开始</Button> : null}
         <Button variant="outline" className="btn-secondary" onClick={discard} disabled={busy || !draftIds.size}>放弃本地调整</Button>
-        <Button className="btn-primary" onClick={sync} disabled={busy || !draftIds.size}>{busy ? '正在写回…' : '写回飞书'}</Button>
+        <Button className="btn-primary" onClick={sync} disabled={busy || !draftIds.size}>
+          {busy && draftIds.size ? '正在写回 ' + draftIds.size + ' 项…' : '写回飞书'}
+        </Button>
       </div>
     </div>
     <div className="gantt-legend-bar">
@@ -456,7 +468,9 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
     {items.length ? <section ref={viewport} className="gantt-scroll-wrap gantt-viewport" aria-label="迭代排期时间轴" tabIndex={0}>
       <div className="gantt-table">
         <div className="gantt-row is-header timeline-row timeline-header">
-          <div className="gantt-sticky-col timeline-label">工作项 / 责任人</div>
+          <div className="gantt-sticky-col timeline-label">工作项 / 责任人 / 估分
+            <GanttColumnWidth />
+          </div>
           <div className="gantt-cells">
             {days.map(day => <div key={day} data-day={day} data-outside={outsideIteration(day)}
               data-boundary={day === iterationStart || day === afterIteration} data-iteration-start={day === iterationStart}
@@ -464,7 +478,7 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
           </div>
         </div>
         {parents.map(item => {
-          const group = children.get(item.id) ?? []
+          const group = (children.get(item.id) ?? []).sort(byName)
           return <section key={item.id} className="timeline-group" aria-label={item.title}>
             {row(item, 'parent', group.length)}
             {group.length ? <div id={'children-' + item.id} hidden={collapsed.has(item.id)}>

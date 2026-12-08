@@ -28,6 +28,7 @@ export interface WorkItem {
   owners: Owner[]
   nodes: string[]
   priority: string | null
+  estimate?: { points: number; source: 'task' | 'nodes' }
   schedule: Schedule
   parentId?: string
   blocked: boolean
@@ -54,6 +55,10 @@ export interface RequiredSchedule {
   start: string
   end: string
 }
+
+export type ScheduleWriteResult = { itemId: string } & (
+  { schedule: Schedule; error?: never } | { error: string; schedule?: never }
+)
 
 export type FlowAction = 'confirm' | 'rollback'
 

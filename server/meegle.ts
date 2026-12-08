@@ -1,5 +1,5 @@
 import { dayAtShanghai, sameSchedule } from '../src/model.ts'
-import type { Board, Iteration, Owner, Schedule, ScheduleChange, Stage, WorkItem } from '../src/model.ts'
+import type { Board, Iteration, Owner, Schedule, ScheduleChange, ScheduleWriteResult, Stage, WorkItem } from '../src/model.ts'
 import { cli, mapLimit, MeegleError, requireFeishuSession } from './cli.ts'
 import { settings } from './settings.ts'
 
@@ -39,11 +39,12 @@ interface NodeTask {
   estimate_end_date?: unknown
   is_finished?: boolean
   state?: string
+  points?: number | string | null
 }
 
 export interface WorkflowNode {
   basic: { name: string; node_key: string; node_uuid?: string; status: string }
-  schedule?: { is_delayed?: boolean }
+  schedule?: { is_delayed?: boolean; points?: number | string | null }
   sub_tasks?: NodeTask[]
 }
 
@@ -113,6 +114,12 @@ function scheduleOf(value: unknown): Schedule {
 
 function field(item: WorkItemResult, key: string) {
   return item.work_item_fields?.find(value => value.key === key)?.value
+}
+
+function numericPoints(value: unknown) {
+  if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return undefined
+  const points = Number(value)
+  return Number.isFinite(points) ? points : undefined
 }
 
 function itemUrl(space: string, type: string, id: string) {
@@ -290,6 +297,8 @@ async function readSnapshot(id: string): Promise<Snapshot> {
       return [parent]
     }
     parent.nodeDelayed = nodes.some(node => node.basic.status === 'doing' && node.schedule?.is_delayed === true)
+    const nodePoints = nodes.map(node => numericPoints(node.schedule?.points)).filter(points => points !== undefined)
+    if (nodePoints.length) parent.estimate = { points: nodePoints.reduce((sum, points) => sum + points, 0), source: 'nodes' }
     const children = new Map<string, WorkItem>()
     for (const node of nodes) {
       for (const task of node.sub_tasks ?? []) {
@@ -297,12 +306,14 @@ async function readSnapshot(id: string): Promise<Snapshot> {
         const prefix = '[' + itemId + '][' + parent.title + ']'
         const title = task.sub_task_name.startsWith(prefix) ? task.sub_task_name.slice(prefix.length) : task.sub_task_name
         const status = task.is_finished ? '已完成' : task.state || '未完成'
+        const points = numericPoints(task.points)
         const activeStage = stageFrom('', [node.basic.name])
         const stage = task.is_finished ? '已完成'
           : node.basic.status === 'doing' && activeStage !== '未映射' ? activeStage : '待开始'
         children.set(taskId, {
           id: taskId, title, kind: '任务', stage, status, owners: taskOwners(task.owner), nodes: [node.basic.name],
           priority: null, parentId: itemId, editable: Boolean(node.basic.node_key),
+          estimate: points === undefined ? undefined : { points, source: 'task' },
           schedule: { start: asDay(task.estimate_start_date), end: asDay(task.estimate_end_date) },
           blocked: /阻塞/.test(status), nodeDelayed: false, url: parent.url,
         })
@@ -352,16 +363,29 @@ export async function actionTarget(iterationId: string, itemId: string) {
   return target
 }
 
-export async function withItemWrite<T>(iterationId: string, itemId: string, operation: () => Promise<T>) {
+function invalidateSnapshot(iterationId: string) {
+  snapshotCache.delete(iterationId)
+  inFlight.delete(iterationId)
+}
+
+async function withParentWrite<T>(itemId: string, operation: () => Promise<T>) {
   if (pendingWrites.has(itemId)) throw new MeegleError('该需求正在同步，请稍后再试。', 409)
   pendingWrites.add(itemId)
   try {
     return await operation()
   } finally {
-    snapshotCache.delete(iterationId)
-    inFlight.delete(iterationId)
     pendingWrites.delete(itemId)
   }
+}
+
+export function withItemWrite<T>(iterationId: string, itemId: string, operation: () => Promise<T>) {
+  return withParentWrite(itemId, async () => {
+    try {
+      return await operation()
+    } finally {
+      invalidateSnapshot(iterationId)
+    }
+  })
 }
 
 function scheduleMilliseconds(schedule: ScheduleChange['after']) {
@@ -371,31 +395,78 @@ function scheduleMilliseconds(schedule: ScheduleChange['after']) {
   ]
 }
 
-export async function updateSchedule(change: ScheduleChange) {
-  const snapshot = await getSnapshot(change.iterationId)
-  const target = snapshot.targets.get(change.itemId)
-  if (!target) throw new MeegleError('该工作项不在可调整的迭代范围内。', 404)
+async function writeSchedule(target: WriteTarget, change: ScheduleChange) {
   const key = scheduleKeys[target.type]
   const args = ['--project-key', target.project]
-  const read = async () => scheduleOf(field(await itemDetail(target.id, target.project, [key]), key))
-  return withItemWrite(change.iterationId, target.parentId ?? target.id, async () => {
-    const current = await read()
-    if (sameSchedule(current, change.after)) return current
-    if (!sameSchedule(current, change.before)) {
-      throw new MeegleError('飞书项目的排期已变化。请刷新后重新调整。', 409)
+  const read = async () => {
+    const item = await itemDetail(target.id, target.project, target.type === 'story' ? [key] : [key, 'points'])
+    return { schedule: scheduleOf(field(item, key)), points: numericPoints(field(item, 'points')) }
+  }
+  const current = await read()
+  if (sameSchedule(current.schedule, change.after)) return current.schedule
+  if (!sameSchedule(current.schedule, change.before)) {
+    throw new MeegleError('飞书项目的排期已变化。请刷新后重新调整。', 409)
+  }
+  const [start, end] = scheduleMilliseconds(change.after)
+  if (target.type === 'story') {
+    await cli('workitem', 'update', ...args, '--work-item-id', target.id, '--fields',
+      JSON.stringify([{ field_key: key, field_value: JSON.stringify([start, end]) }]))
+  } else {
+    if (!target.nodeKey || !target.parentId) throw new MeegleError('任务缺少所属流程节点。', 409)
+    await cli('subtask', 'update', ...args, '--action', 'update', '--node-id', target.nodeKey,
+      '--work-item-id', target.parentId, '--task-id', target.id, '--schedule',
+      JSON.stringify({ estimate_start_date: start, estimate_end_date: end, points: current.points }))
+  }
+  const saved = await read()
+  if (!sameSchedule(saved.schedule, change.after)) {
+    throw new MeegleError('飞书项目回读的日期与提交日期不一致。请刷新核对。', 409)
+  }
+  return saved.schedule
+}
+
+export async function updateSchedule(change: ScheduleChange) {
+  const target = (await getSnapshot(change.iterationId)).targets.get(change.itemId)
+  if (!target) throw new MeegleError('该工作项不在可调整的迭代范围内。', 404)
+  return withItemWrite(change.iterationId, target.parentId ?? target.id, () => writeSchedule(target, change))
+}
+
+export async function updateSchedules(iterationId: string, changes: ScheduleChange[]) {
+  const { targets } = await getSnapshot(iterationId)
+  const groups = new Map<string, { target: WriteTarget; change: ScheduleChange }[]>()
+  const results = new Map<string, ScheduleWriteResult>()
+  for (const change of changes) {
+    const target = targets.get(change.itemId)
+    if (!target) {
+      results.set(change.itemId, { itemId: change.itemId, error: '该工作项不在可调整的迭代范围内。' })
+      continue
     }
-    const [start, end] = scheduleMilliseconds(change.after)
-    if (target.type === 'story') {
-      await cli('workitem', 'update', ...args, '--work-item-id', target.id, '--fields',
-        JSON.stringify([{ field_key: key, field_value: JSON.stringify([start, end]) }]))
-    } else {
-      if (!target.nodeKey || !target.parentId) throw new MeegleError('任务缺少所属流程节点。', 409)
-      await cli('subtask', 'update', ...args, '--action', 'update', '--node-id', target.nodeKey,
-        '--work-item-id', target.parentId, '--task-id', target.id, '--schedule',
-        JSON.stringify({ estimate_start_date: start, estimate_end_date: end }))
-    }
-    const saved = await read()
-    if (!sameSchedule(saved, change.after)) throw new MeegleError('飞书项目回读的日期与提交日期不一致。请刷新核对。', 409)
-    return saved
+    const parent = target.parentId ?? target.id
+    const group = groups.get(parent) ?? []
+    group.push({ target, change })
+    groups.set(parent, group)
+  }
+
+  const fail = (itemId: string, error: unknown) => results.set(itemId, {
+    itemId, error: error instanceof MeegleError ? error.message : '本机排期写回发生错误。',
   })
+  try {
+    await mapLimit([...groups], 3, async ([parent, group]) => {
+      try {
+        await withParentWrite(parent, async () => {
+          for (const { target, change } of group) {
+            try {
+              results.set(change.itemId, { itemId: change.itemId, schedule: await writeSchedule(target, change) })
+            } catch (error) {
+              fail(change.itemId, error)
+            }
+          }
+        })
+      } catch (error) {
+        for (const { change } of group) fail(change.itemId, error)
+      }
+    })
+  } finally {
+    invalidateSnapshot(iterationId)
+  }
+  return changes.map(change => results.get(change.itemId)!)
 }

@@ -2,7 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Connect, Plugin } from 'vite'
 import type { Schedule, ScheduleChange, WorkItemAction } from '../src/model.ts'
 import { MeegleError } from './cli.ts'
-import { listIterations, readBoard, updateSchedule, validId } from './meegle.ts'
+import { listIterations, readBoard, updateSchedule, updateSchedules, validId } from './meegle.ts'
 import { performWorkItemAction, readWorkItemActions } from './work-item-actions.ts'
 
 function send(response: ServerResponse, status: number, body: unknown) {
@@ -42,7 +42,7 @@ function isSchedule(value: unknown): value is Schedule {
   return (start === null || validDay(start)) && (end === null || validDay(end))
 }
 
-async function jsonBody(request: IncomingMessage, origin: string): Promise<unknown> {
+async function jsonBody(request: IncomingMessage, origin: string, limit = 4096): Promise<unknown> {
   if (request.headers.origin !== origin || !/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] || '')) {
     throw new MeegleError('修改必须从本机看板提交。', 403)
   }
@@ -50,7 +50,7 @@ async function jsonBody(request: IncomingMessage, origin: string): Promise<unkno
   request.setEncoding('utf8')
   for await (const chunk of request) {
     body += chunk
-    if (body.length > 4096) throw new MeegleError('修改请求过大。', 413)
+    if (body.length > limit) throw new MeegleError('修改请求过大。', 413)
   }
   let requestBody: unknown
   try {
@@ -61,8 +61,8 @@ async function jsonBody(request: IncomingMessage, origin: string): Promise<unkno
   return requestBody
 }
 
-async function scheduleChange(request: IncomingMessage, origin: string): Promise<ScheduleChange> {
-  const change = await jsonBody(request, origin) as Partial<ScheduleChange> | null
+function scheduleChange(input: unknown): ScheduleChange {
+  const change = input as Partial<ScheduleChange> | null
   if (!change || !validId(change.iterationId) || !validId(change.itemId) || !isSchedule(change.before) ||
       !validDay(change.after?.start) || !validDay(change.after?.end) || change.after.start > change.after.end) {
     throw new MeegleError('必须指定有效的工作项和起止日期。', 400)
@@ -108,7 +108,17 @@ function install(middlewares: Connect.Server) {
         if (!validId(id)) throw new MeegleError('请选择有效的迭代。', 400)
         send(response, 200, await readBoard(id, url.searchParams.get('refresh') === '1'))
       } else if (request.method === 'POST' && url.pathname === '/schedule') {
-        send(response, 200, await updateSchedule(await scheduleChange(request, origin)))
+        send(response, 200, await updateSchedule(scheduleChange(await jsonBody(request, origin))))
+      } else if (request.method === 'POST' && url.pathname === '/schedules') {
+        const input = await jsonBody(request, origin, 128 * 1024)
+        if (!Array.isArray(input) || !input.length) throw new MeegleError('请选择要写回的排期。', 400)
+        const changes = input.map(scheduleChange)
+        const iterationId = changes[0].iterationId
+        if (changes.some(change => change.iterationId !== iterationId) ||
+            new Set(changes.map(change => change.itemId)).size !== changes.length) {
+          throw new MeegleError('批量写回必须选择同一迭代内的不同工作项。', 400)
+        }
+        send(response, 200, await updateSchedules(iterationId, changes))
       } else if (request.method === 'GET' && url.pathname === '/work-item-actions') {
         const iterationId = url.searchParams.get('iteration')
         const itemId = url.searchParams.get('item')

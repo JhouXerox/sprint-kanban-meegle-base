@@ -1,4 +1,4 @@
-import type { Board, Iteration, Schedule, ScheduleChange, WorkItemAction, WorkItemActions } from './model'
+import type { Board, Iteration, ScheduleChange, ScheduleWriteResult, WorkItemAction, WorkItemActions } from './model'
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch('/api/meegle' + path, init)
@@ -19,9 +19,9 @@ export function fetchBoard(iteration: string, signal: AbortSignal, refresh: bool
   return request<Board>('/board?' + url.toString(), { signal })
 }
 
-export function saveSchedule(change: ScheduleChange) {
-  return request<Schedule>('/schedule', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change),
+export function saveSchedules(changes: ScheduleChange[]) {
+  return request<ScheduleWriteResult[]>('/schedules', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(changes),
   })
 }
 
