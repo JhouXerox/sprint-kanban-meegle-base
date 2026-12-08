@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "lan": "npm run build && vite preview --mode lan"
   },
   "dependencies": {
     "@fontsource/inter": "^5.3.1",

@@ -1,9 +1,16 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Connect, Plugin } from 'vite'
 import type { Schedule, ScheduleChange, WorkItemAction } from '../src/model.ts'
 import { MeegleError } from './cli.ts'
 import { listIterations, readBoard, updateSchedule, updateSchedules, validId } from './meegle.ts'
 import { performWorkItemAction, readWorkItemActions } from './work-item-actions.ts'
+
+export interface LanAccess {
+  host: string
+  port: number
+  password: string
+}
 
 function send(response: ServerResponse, status: number, body: unknown) {
   response.writeHead(status, {
@@ -14,11 +21,30 @@ function send(response: ServerResponse, status: number, body: unknown) {
   response.end(JSON.stringify(body))
 }
 
-function localOrigin(request: IncomingMessage) {
-  const address = request.socket.remoteAddress
+function installLanAccess(middlewares: Connect.Server, { host, port, password }: LanAccess) {
+  const authority = host + ':' + port
+  const authorization = 'Basic ' + Buffer.from('kanban:' + password).toString('base64')
+  const expected = createHash('sha256').update(authorization).digest()
+  middlewares.use((request, response, next) => {
+    if (request.headers.host !== authority) {
+      send(response, 403, { error: '请使用看板的局域网访问地址。' })
+      return
+    }
+    const provided = createHash('sha256').update(request.headers.authorization ?? '').digest()
+    if (!timingSafeEqual(provided, expected)) {
+      response.setHeader('WWW-Authenticate', 'Basic realm="Sprint Kanban"')
+      send(response, 401, { error: '请输入看板的共享口令。' })
+      return
+    }
+    next()
+  })
+}
+
+function requestOrigin(request: IncomingMessage, lan?: LanAccess) {
   const host = request.headers.host
-  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address || '') ||
-      !host || !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(host)) {
+  const isLocal = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress ?? '') &&
+    /^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(host ?? '')
+  if (!host || (!lan && !isLocal)) {
     throw new MeegleError('本机 Meegle 接口仅接受回环地址访问。', 403)
   }
   const origin = 'http://' + host
@@ -44,7 +70,7 @@ function isSchedule(value: unknown): value is Schedule {
 
 async function jsonBody(request: IncomingMessage, origin: string, limit = 4096): Promise<unknown> {
   if (request.headers.origin !== origin || !/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] || '')) {
-    throw new MeegleError('修改必须从本机看板提交。', 403)
+    throw new MeegleError('修改必须从当前看板页面提交。', 403)
   }
   let body = ''
   request.setEncoding('utf8')
@@ -97,10 +123,11 @@ async function itemAction(request: IncomingMessage, origin: string) {
   return performWorkItemAction(body.iterationId, body.itemId, action)
 }
 
-function install(middlewares: Connect.Server) {
+function install(middlewares: Connect.Server, lan?: LanAccess) {
+  if (lan) installLanAccess(middlewares, lan)
   middlewares.use('/api/meegle', (request, response) => {
     void (async () => {
-      const origin = localOrigin(request)
+      const origin = requestOrigin(request, lan)
       const url = new URL(request.url || '/', origin)
       if (request.method === 'GET' && url.pathname === '/iterations') {
         send(response, 200, await listIterations())
@@ -141,10 +168,10 @@ function install(middlewares: Connect.Server) {
   })
 }
 
-export function meegleBridge(): Plugin {
+export function meegleBridge(lan?: LanAccess): Plugin {
   return {
     name: 'sprint-kanban-meegle-bridge',
     configureServer(server) { install(server.middlewares) },
-    configurePreviewServer(server) { install(server.middlewares) },
+    configurePreviewServer(server) { install(server.middlewares, lan) },
   }
 }
