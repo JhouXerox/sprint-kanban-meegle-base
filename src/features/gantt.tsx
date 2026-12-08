@@ -1,8 +1,9 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { ChevronDown } from 'lucide-react'
+import { ArrowDown, ArrowUp, ChevronDown } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { getRisks, hasDates, sameSchedule, shortDate } from '../model'
 import type { RequiredSchedule, Schedule, WorkItem } from '../model'
 import { GanttColumnWidth } from './gantt-column-width'
@@ -13,12 +14,60 @@ const iterationPaddingDays = 15
 const dragThresholdPx = 4
 const titleOrder = new Intl.Collator('zh-CN', { numeric: true })
 const displayedPoints = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 6 })
+const preferenceKey = 'sprint-kanban:gantt-review-v1'
+const reviewDays = 7
+const orderOptions = [
+  { value: 'name', label: '按名称' },
+  { value: 'start', label: '按计划开始' },
+  { value: 'end', label: '按计划结束' },
+] as const
+const checkOptions = [
+  { value: 'all', label: '全部工作项' },
+  { value: 'attention', label: '全部待点检' },
+  { value: 'overdue', label: '已逾期' },
+  { value: 'today', label: '今日到期' },
+  { value: 'upcoming', label: '未来 7 天到期' },
+] as const
+type OrderKey = typeof orderOptions[number]['value']
+type CheckScope = typeof checkOptions[number]['value']
+type CheckStatus = Exclude<CheckScope, 'all' | 'attention'>
+interface GanttPreferences { order: OrderKey; descending: boolean; check: CheckScope }
 type Edge = 'start' | 'end'
 type DragMode = Edge | 'move'
 const edgeName = { start: '开始', end: '结束' } as const
 
 function byName(a: WorkItem, b: WorkItem) {
   return titleOrder.compare(a.title, b.title) || a.id.localeCompare(b.id)
+}
+
+function readPreferences(): GanttPreferences {
+  const defaults: GanttPreferences = { order: 'name', descending: false, check: 'all' }
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(preferenceKey) || 'null') as Partial<GanttPreferences> | null
+    if (!saved) return defaults
+    return {
+      order: orderOptions.find(option => option.value === saved.order)?.value ?? defaults.order,
+      descending: saved.descending === true,
+      check: checkOptions.find(option => option.value === saved.check)?.value ?? defaults.check,
+    }
+  } catch {
+    return defaults
+  }
+}
+
+function checkStatus(item: WorkItem, today: string, endOfReview: string): CheckStatus | undefined {
+  const due = item.schedule.end
+  if (item.kind !== '任务' || item.stage === '已完成' || item.stage === '已终止' || item.status === '已终止' || !due) return
+  if (due < today) return 'overdue'
+  if (due === today) return 'today'
+  if (due <= endOfReview) return 'upcoming'
+}
+
+function compareDates(a: string | null, b: string | null, descending: boolean) {
+  if (a === b) return 0
+  if (!a) return 1
+  if (!b) return -1
+  return a.localeCompare(b) * (descending ? -1 : 1)
 }
 
 function addDays(day: string, count: number) {
@@ -353,6 +402,10 @@ interface GanttProps {
 
 export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem, open, apply, sync, discard }: GanttProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
+  const [preferences, setPreferences] = useState(() => {
+    const saved = readPreferences()
+    return focusItem ? { ...saved, check: 'all' as const } : saved
+  })
   const viewport = useRef<HTMLElement>(null)
   const iterationStart = hasDates(iteration) ? iteration.start : null
   const afterIteration = hasDates(iteration) ? addDays(iteration.end, 1) : null
@@ -363,7 +416,29 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
     if (!chart || !label || !start) return
     chart.scrollLeft += start.getBoundingClientRect().left - label.getBoundingClientRect().right
   }
+  function changePreferences(next: GanttPreferences) {
+    setPreferences(next)
+    try {
+      window.localStorage.setItem(preferenceKey, JSON.stringify(next))
+    } catch {
+      // The current view can still change its order and filters.
+    }
+  }
+
+  const { order, descending, check } = preferences
+  const endOfReview = addDays(today, reviewDays)
+  const reviewStatus = new Map<string, CheckStatus>()
+  for (const item of items) {
+    const status = checkStatus(item, today, endOfReview)
+    if (status) reviewStatus.set(item.id, status)
+  }
+  const shown = check === 'all' ? items : items.filter(item => {
+    const status = reviewStatus.get(item.id)
+    return check === 'attention' ? Boolean(status) : status === check
+  })
+  const hasRows = shown.length > 0
   useLayoutEffect(() => {
+    if (!hasRows) return
     scrollToIteration()
     if (!focusItem) return
     const row = [...(viewport.current?.querySelectorAll<HTMLElement>('[data-item]') ?? [])]
@@ -371,20 +446,41 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
     const title = row?.querySelector<HTMLElement>('.gantt-item-title')
     title?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     title?.focus({ preventScroll: true })
-  }, [iterationStart, focusItem])
-
-  const matched = new Set(items.map(item => item.id))
+  }, [iterationStart, focusItem, hasRows])
+  const matched = new Set(shown.map(item => item.id))
   const children = new Map<string, WorkItem[]>()
-  for (const item of items) {
+  for (const item of shown) {
     if (item.kind !== '任务' || !item.parentId) continue
     const group = children.get(item.parentId) ?? []
     group.push(item)
     children.set(item.parentId, group)
   }
-  const parents = all.filter(item => item.kind === '需求' && (matched.has(item.id) || children.has(item.id))).sort(byName)
+  function itemOrder(a: WorkItem, b: WorkItem) {
+    if (order === 'name') return byName(a, b) * (descending ? -1 : 1)
+    return compareDates(a.schedule[order], b.schedule[order], descending) || byName(a, b)
+  }
+  const parents = all.filter(item => item.kind === '需求' && (matched.has(item.id) || children.has(item.id)))
+  const groupDates = new Map<string, string>()
+  if (order !== 'name') {
+    for (const parent of parents) {
+      let first = matched.has(parent.id) ? parent.schedule[order] : null
+      if (!first) {
+        for (const child of children.get(parent.id) ?? []) {
+          const day = child.schedule[order]
+          if (day && (!first || day < first)) first = day
+        }
+      }
+      if (first) groupDates.set(parent.id, first)
+    }
+  }
   const seenParents = new Set(parents.map(item => item.id))
-  const unlinked = items.filter(item => item.kind !== '需求' && (!item.parentId || !seenParents.has(item.parentId))).sort(byName)
-  const scheduled = items.filter(item => hasDates(item.schedule)).length
+  const unlinked = shown.filter(item => item.kind !== '需求' && (!item.parentId || !seenParents.has(item.parentId)))
+  const topRows = [...parents, ...unlinked].sort((a, b) => {
+    if (order === 'name') return itemOrder(a, b)
+    const date = (item: WorkItem) => seenParents.has(item.id) ? groupDates.get(item.id) ?? null : item.schedule[order]
+    return compareDates(date(a), date(b), descending) || byName(a, b)
+  })
+  const scheduled = shown.filter(item => hasDates(item.schedule)).length
   const days = calendar(all, iteration, today)
   const outsideIteration = (day: string) => Boolean(iterationStart && afterIteration && (day < iterationStart || day >= afterIteration))
   const dayStyle = (day: string) => {
@@ -406,6 +502,8 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
     const context = !matched.has(item.id)
     const isCollapsed = collapsed.has(item.id)
     const risks = getRisks(item, today).filter(risk => risk !== '排期不完整')
+    const status = reviewStatus.get(item.id)
+    const dueLabel = status === 'today' ? '今日到期' : status === 'upcoming' ? '计划结束 ' + shortDate(item.schedule.end) : null
     return <div key={item.id} className={'gantt-row timeline-row ' + (level === 'child' ? 'is-task' : 'is-req')} data-level={level} data-item={item.id}>
       <div className="gantt-sticky-col timeline-label">
         {level === 'parent' ? childCount
@@ -421,6 +519,7 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
               {item.estimate.source === 'nodes' ? '节点估分合计' : '估分'} {displayedPoints.format(item.estimate.points)}
             </span> : null}
             {!context && risks.length ? <span className="gantt-risk">{risks.join('、')}</span> : null}
+            {check !== 'all' && dueLabel ? <span className="gantt-due-label" data-check-status={status}>{dueLabel}</span> : null}
             {!context && !hasDates(item.schedule) ? <span className="gantt-unscheduled-tag">待排期</span> : null}
           </div>
           <button className="gantt-item-title timeline-title" type="button" title={item.title} onClick={() => open(item)}>{item.title}</button>
@@ -439,7 +538,7 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
         <div className="gantt-panel-title"><h2>排期时间轴</h2>
           {draftIds.size ? <span className="draft-pill">本地草稿 {draftIds.size} 处调整</span> : null}
         </div>
-        <p className="gantt-panel-sub">已排期 {scheduled} 项 · 排期不完整 {items.length - scheduled} 项
+        <p className="gantt-panel-sub">已排期 {scheduled} 项 · 排期不完整 {shown.length - scheduled} 项
           {iterationStart ? ' · 迭代前后各 15 天（' + shortDate(days[0]) + '–' + shortDate(days.at(-1)!) + '）' : ''}
         </p>
       </div>
@@ -455,6 +554,31 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
         </Button>
       </div>
     </div>
+    <div className="gantt-view-tools">
+      <label className="gantt-view-field">
+        <span>排序</span>
+        <Select value={order} onValueChange={value => changePreferences({ ...preferences, order: value as OrderKey })}>
+          <SelectTrigger className="select-input" aria-label="排序方式"><SelectValue /></SelectTrigger>
+          <SelectContent>{orderOptions.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
+        </Select>
+      </label>
+      <Button type="button" variant="outline" className="btn-secondary gantt-direction" aria-label={'当前为' + (descending ? '降序' : '升序') + '，切换排序方向'}
+        onClick={() => changePreferences({ ...preferences, descending: !descending })}>
+        {descending ? <ArrowDown aria-hidden /> : <ArrowUp aria-hidden />}
+        {descending ? '降序' : '升序'}
+      </Button>
+      <label className="gantt-view-field">
+        <span>点检范围</span>
+        <Select value={check} onValueChange={value => {
+          changePreferences({ ...preferences, check: value as CheckScope })
+          setCollapsed(new Set())
+        }}>
+          <SelectTrigger className="select-input" aria-label="点检范围"><SelectValue /></SelectTrigger>
+          <SelectContent>{checkOptions.map(option => <SelectItem key={option.value} value={option.value}>{option.label}</SelectItem>)}</SelectContent>
+        </Select>
+      </label>
+      {check !== 'all' ? <span className="gantt-review-count" role="status">{shown.length} 项任务</span> : null}
+    </div>
     <div className="gantt-legend-bar">
       <div className="legend-items">
         <span className="legend-item"><span className="legend-swatch swatch-plan" />计划排期</span>
@@ -465,7 +589,7 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
       </div>
       <span>拖动时间条中间平移，两端调整天数 · 排期不完整的任务可拖选起止日</span>
     </div>
-    {items.length ? <section ref={viewport} className="gantt-scroll-wrap gantt-viewport" aria-label="迭代排期时间轴" tabIndex={0}>
+    {hasRows ? <section ref={viewport} className="gantt-scroll-wrap gantt-viewport" aria-label="迭代排期时间轴" tabIndex={0}>
       <div className="gantt-table">
         <div className="gantt-row is-header timeline-row timeline-header">
           <div className="gantt-sticky-col timeline-label">工作项 / 责任人 / 估分
@@ -477,8 +601,9 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
               className={'timeline-date gantt-day-head' + dayStyle(day)}><span>{shortDate(day)}</span></div>)}
           </div>
         </div>
-        {parents.map(item => {
-          const group = (children.get(item.id) ?? []).sort(byName)
+        {topRows.map(item => {
+          if (!seenParents.has(item.id)) return row(item, 'standalone')
+          const group = (children.get(item.id) ?? []).sort(itemOrder)
           return <section key={item.id} className="timeline-group" aria-label={item.title}>
             {row(item, 'parent', group.length)}
             {group.length ? <div id={'children-' + item.id} hidden={collapsed.has(item.id)}>
@@ -486,8 +611,7 @@ export function Gantt({ all, items, iteration, today, busy, draftIds, focusItem,
             </div> : null}
           </section>
         })}
-        {unlinked.map(item => row(item, 'standalone'))}
       </div>
-    </section> : <p className="empty">没有符合条件的工作项。</p>}
+    </section> : <p className="empty">{check === 'all' ? '没有符合条件的工作项。' : '没有符合点检范围的任务。'}</p>}
   </section>
 }
