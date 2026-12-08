@@ -286,7 +286,8 @@ function App() {
     setSyncErrors([])
     setFeedback('')
     try {
-      const results = await saveSchedules(activeDrafts)
+      const parents = new Map(originalItems.map(item => [item.id, item.parentId]))
+      const results = await saveSchedules(activeDrafts.map(change => ({ ...change, parentId: parents.get(change.itemId) })))
       const saved = new Map(results.flatMap(row => row.schedule ? [[row.itemId, row.schedule] as const] : []))
       if (saved.size) {
         setSnapshot(current => current?.iteration.id === iterationId

@@ -64,6 +64,7 @@ async function jsonBody(request: IncomingMessage, origin: string, limit = 4096):
 function scheduleChange(input: unknown): ScheduleChange {
   const change = input as Partial<ScheduleChange> | null
   if (!change || !validId(change.iterationId) || !validId(change.itemId) || !isSchedule(change.before) ||
+      (change.parentId !== undefined && !validId(change.parentId)) ||
       !validDay(change.after?.start) || !validDay(change.after?.end) || change.after.start > change.after.end) {
     throw new MeegleError('必须指定有效的工作项和起止日期。', 400)
   }

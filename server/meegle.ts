@@ -430,14 +430,80 @@ export async function updateSchedule(change: ScheduleChange) {
   return withItemWrite(change.iterationId, target.parentId ?? target.id, () => writeSchedule(target, change))
 }
 
+async function scheduleTargets(iterationId: string, changes: ScheduleChange[]) {
+  await requireFeishuSession()
+  const cached = snapshotCache.get(iterationId)
+  const errors = new Map<string, string>()
+  if (cached && cached.expires > Date.now()) return { targets: cached.snapshot.targets, errors }
+
+  const { projectKey, iterationType, iterationDates } = settings()
+  const [iteration, references] = await Promise.all([
+    itemDetail(iterationId, projectKey, [iterationDates]),
+    related(iterationId, 'story'),
+  ])
+  if (iteration.work_item_attribute.work_item_type?.key !== iterationType) {
+    throw new MeegleError('所选工作项不是迭代。', 404)
+  }
+  const stories = new Map(references.filter(item => item.work_item_type_key === 'story')
+    .map(item => [String(item.id), item]))
+  const targets = new Map<string, WriteTarget>()
+  const requestedTasks = new Map<string, Set<string>>()
+  const legacy: string[] = []
+
+  for (const change of changes) {
+    const story = stories.get(change.itemId)
+    if (story) {
+      targets.set(change.itemId, { id: change.itemId, project: story.project_key, type: 'story' })
+      continue
+    }
+    // A parent ID locates a task. The iteration relation and workflow below verify it.
+    const parentId = change.parentId ?? cached?.snapshot.targets.get(change.itemId)?.parentId
+    if (!parentId) {
+      legacy.push(change.itemId)
+      continue
+    }
+    if (!stories.has(parentId)) continue
+    const ids = requestedTasks.get(parentId) ?? new Set<string>()
+    ids.add(change.itemId)
+    requestedTasks.set(parentId, ids)
+  }
+
+  await mapLimit([...requestedTasks], 3, async ([parentId, ids]) => {
+    const { project_key: project } = stories.get(parentId)!
+    try {
+      const nodes = await readWorkflow(project, parentId)
+      for (const node of nodes) {
+        for (const task of node.sub_tasks ?? []) {
+          const id = String(task.sub_task_id)
+          if (ids.has(id)) targets.set(id, { id, project, type: 'sub_task', parentId, nodeKey: node.basic.node_key })
+        }
+      }
+    } catch (error) {
+      const message = error instanceof MeegleError ? error.message : '读取所属需求的任务失败。'
+      for (const id of ids) errors.set(id, message)
+    }
+  })
+
+  if (legacy.length) {
+    const previous = (await getSnapshot(iterationId)).targets
+    for (const id of legacy) {
+      const target = previous.get(id)
+      if (target) targets.set(id, target)
+    }
+  }
+  return { targets, errors }
+}
+
 export async function updateSchedules(iterationId: string, changes: ScheduleChange[]) {
-  const { targets } = await getSnapshot(iterationId)
+  const { targets, errors } = await scheduleTargets(iterationId, changes)
   const groups = new Map<string, { target: WriteTarget; change: ScheduleChange }[]>()
   const results = new Map<string, ScheduleWriteResult>()
   for (const change of changes) {
     const target = targets.get(change.itemId)
     if (!target) {
-      results.set(change.itemId, { itemId: change.itemId, error: '该工作项不在可调整的迭代范围内。' })
+      results.set(change.itemId, {
+        itemId: change.itemId, error: errors.get(change.itemId) ?? '该工作项不在可调整的迭代范围内。',
+      })
       continue
     }
     const parent = target.parentId ?? target.id

@@ -47,6 +47,7 @@ export interface Board {
 export interface ScheduleChange {
   iterationId: string
   itemId: string
+  parentId?: string
   before: Schedule
   after: RequiredSchedule
 }
