@@ -67,6 +67,11 @@ export function WorkItemOperations({ item, iterationId, revision, busy, submit }
     } else if (mode === 'delete') {
       void execute({ kind: 'delete-task', reason })
     } else if (mode === 'flow' && selectedFlow) {
+      if (selectedFlow.action === 'change-state') {
+        const { transitionId, from, to } = selectedFlow
+        void execute({ kind: 'change-state', transitionId, from, to })
+        return
+      }
       if (selectedFlow.nodeKey && selectedFlow.action === 'rollback' && !reason) {
         setError('请填写节点回滚原因。')
         return
@@ -106,7 +111,7 @@ export function WorkItemOperations({ item, iterationId, revision, busy, submit }
                 <SelectItem key={entry.label + index} value={String(index)}>{entry.label}</SelectItem>)}</SelectContent>
             </Select>
           </div> : <p>{selectedFlow?.label}</p>}
-          {selectedFlow?.nodeKey && selectedFlow.action === 'rollback' ?
+          {selectedFlow?.action === 'rollback' && selectedFlow.nodeKey ?
             <label className="drawer-operation-field">回滚原因<Input className="select-input" name="reason" required disabled={busy} /></label> : null}
         </> : mode === 'create' ? <>
           <label className="drawer-operation-field">任务名称<Input className="select-input" name="name" required disabled={busy} /></label>

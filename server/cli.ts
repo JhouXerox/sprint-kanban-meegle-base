@@ -65,11 +65,18 @@ export async function cli<T>(...args: string[]): Promise<T> {
   }
 }
 
-export async function requireFeishuSession() {
+async function checkSession() {
   const auth = await cli<{ authenticated?: boolean; host?: string }>('auth', 'status')
   if (!auth.authenticated || auth.host !== 'project.feishu.cn') {
     throw new MeegleError('请先使用 meegle auth login --host project.feishu.cn 登录飞书项目。', 401)
   }
+}
+
+let checkingSession: Promise<void> | undefined
+
+export function requireFeishuSession() {
+  checkingSession ??= checkSession().finally(() => { checkingSession = undefined })
+  return checkingSession
 }
 
 export async function mapLimit<T, R>(values: T[], limit: number, fn: (value: T) => Promise<R>) {

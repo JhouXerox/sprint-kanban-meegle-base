@@ -22,7 +22,7 @@ interface WorkItemResult {
     work_item_name: string
     work_item_mod?: string
     work_item_status?: { name?: string; key?: string }
-    owned_project?: { simple_name?: string; key?: string }
+    owned_project?: { name?: string; simple_name?: string; key?: string }
     work_item_type?: { key?: string }
     role_members?: WorkItemRole[]
   }
@@ -83,6 +83,7 @@ interface WriteTarget {
 interface Snapshot {
   board: Board
   targets: Map<string, WriteTarget>
+  issueProjects: Map<string, string>
 }
 
 const snapshotCache = new Map<string, { snapshot: Snapshot; expires: number }>()
@@ -141,9 +142,21 @@ async function itemDetail(id: string, project: string, fields: string[]) {
   return result
 }
 
-export async function listIterations(): Promise<Iteration[]> {
-  const { projectKey, iterationType, preferredIteration } = settings()
+let iterationList: { items: Iteration[]; expires: number } | undefined
+let listing: Promise<Iteration[]> | undefined
+
+export async function listIterations(refresh = false): Promise<Iteration[]> {
   await requireFeishuSession()
+  if (!refresh && iterationList && iterationList.expires > Date.now()) return iterationList.items
+  listing ??= queryIterations().then(items => {
+    iterationList = { items, expires: Date.now() + 60_000 }
+    return items
+  }).finally(() => { listing = undefined })
+  return listing
+}
+
+async function queryIterations(): Promise<Iteration[]> {
+  const { projectKey, iterationType, preferredIteration } = settings()
   const mql = 'SELECT `work_item_id`, `name`, `work_item_status` FROM `' + projectKey + '`.`' +
     iterationType + '` ORDER BY `work_item_id` DESC'
   const args = ['workitem', 'query', '--project-key', projectKey]
@@ -273,13 +286,15 @@ async function resolveOwners(items: WorkItem[], warnings: string[]) {
 
 async function readSnapshot(id: string): Promise<Snapshot> {
   const { projectKey, iterationDates, iterationType, issueDates } = settings()
-  const iteration = await itemDetail(id, projectKey, [iterationDates])
+  const [iteration, requirements, issues] = await Promise.all([
+    itemDetail(id, projectKey, [iterationDates]), related(id, 'story'), related(id, 'issue'),
+  ])
   const attribute = iteration.work_item_attribute
   if (attribute.work_item_type?.key !== iterationType) throw new MeegleError('所选工作项不是迭代。', 404)
-  const [requirements, issues] = await Promise.all([related(id, 'story'), related(id, 'issue')])
   const warnings: string[] = []
   const targets = new Map<string, WriteTarget>()
-  const members = await mapLimit([...requirements, ...issues], 3, async (reference): Promise<WorkItem[]> => {
+  const issueProjects = new Map<string, string>()
+  const members = await mapLimit([...requirements, ...issues], 5, async (reference): Promise<WorkItem[]> => {
     const itemId = String(reference.id)
     const type = reference.work_item_type_key
     if (type !== 'story' && type !== 'issue') {
@@ -287,7 +302,10 @@ async function readSnapshot(id: string): Promise<Snapshot> {
       return []
     }
     const planKey = type === 'story' ? scheduleKeys.story : issueDates
-    const detail = await itemDetail(itemId, reference.project_key, [planKey, 'priority', 'current_status_operator'])
+    const [detail, workflow] = await Promise.all([
+      itemDetail(itemId, reference.project_key, [planKey, 'priority', 'current_status_operator']),
+      type === 'story' ? readWorkflow(reference.project_key, reference.id).catch(() => null) : null,
+    ])
     const attr = detail.work_item_attribute
     const space = attr.owned_project?.simple_name || attribute.owned_project?.simple_name || reference.project_key
     const currentNodes = detail.work_item_current_node ?? []
@@ -304,17 +322,18 @@ async function readSnapshot(id: string): Promise<Snapshot> {
       blocked: [status, ...names].some(name => /阻塞/.test(name)), nodeDelayed: false,
       url: itemUrl(space, type, itemId), editable: type === 'story',
     }
-    if (type === 'issue') return [parent]
+    if (type === 'issue') {
+      if (attr.work_item_mod === '状态流') issueProjects.set(itemId, reference.project_key)
+      return [parent]
+    }
     if (Array.isArray(attr.role_members)) parent.requirementRoles = requirementRoles(attr.role_members)
     targets.set(itemId, { project: reference.project_key, id: itemId, type, mode: attr.work_item_mod })
     if (attr.work_item_mod !== '节点流') return [parent]
-    let nodes: WorkflowNode[]
-    try {
-      nodes = await readWorkflow(reference.project_key, reference.id)
-    } catch {
+    if (!workflow) {
       warnings.push('需求 #' + itemId + ' 的子任务读取失败。')
       return [parent]
     }
+    const nodes = workflow
     parent.nodeDelayed = nodes.some(node => node.basic.status === 'doing' && node.schedule?.is_delayed === true)
     const nodePoints = nodes.map(node => numericPoints(node.schedule?.points)).filter(points => points !== undefined)
     if (nodePoints.length) parent.estimate = { points: nodePoints.reduce((sum, points) => sum + points, 0), source: 'nodes' }
@@ -323,7 +342,9 @@ async function readSnapshot(id: string): Promise<Snapshot> {
       for (const task of node.sub_tasks ?? []) {
         const taskId = String(task.sub_task_id)
         const prefix = '[' + itemId + '][' + parent.title + ']'
-        const title = task.sub_task_name.startsWith(prefix) ? task.sub_task_name.slice(prefix.length) : task.sub_task_name
+        const title = task.sub_task_name.startsWith(prefix) ? task.sub_task_name.slice(prefix.length)
+          : task.sub_task_name.startsWith('[' + itemId + '][') ? task.sub_task_name.slice(task.sub_task_name.lastIndexOf(']') + 1) || task.sub_task_name
+          : task.sub_task_name
         const status = task.is_finished ? '已完成' : task.state || '未完成'
         const points = numericPoints(task.points)
         const activeStage = stageFrom('', [node.basic.name])
@@ -345,7 +366,8 @@ async function readSnapshot(id: string): Promise<Snapshot> {
   })
   const items = [...new Map(members.flat().map(item => [item.id, item])).values()]
   await resolveOwners(items, warnings)
-  return { targets, board: {
+  return { targets, issueProjects, board: {
+    project: attribute.owned_project?.name || attribute.owned_project?.simple_name || projectKey,
     iteration: {
       id, title: attribute.work_item_name, status: attribute.work_item_status?.name || '',
       schedule: scheduleOf(field(iteration, iterationDates)),
@@ -370,12 +392,49 @@ async function getSnapshot(id: string, refresh = false) {
   return pending
 }
 
+function recentBoard(id: string) {
+  const cached = snapshotCache.get(id)
+  if (!cached || cached.expires + 270_000 <= Date.now()) return
+  return cached.expires > Date.now() ? cached.snapshot.board : { ...cached.snapshot.board, revalidate: true }
+}
+
 export async function readBoard(id: string, refresh: boolean) {
+  if (!refresh && recentBoard(id)) {
+    await requireFeishuSession()
+    const board = recentBoard(id)
+    if (board) return board
+  }
   return (await getSnapshot(id, refresh)).board
+}
+
+export async function readStartup(requested: string | null) {
+  const preferred = settings().preferredIteration
+  const candidate = requested && iterationList?.items.some(item => item.id === requested) ? requested : preferred
+  if (candidate && validId(candidate) && !recentBoard(candidate) && (!requested || requested === candidate)) {
+    void getSnapshot(candidate).catch(() => undefined)
+  }
+  const iterations = await listIterations()
+  const selected = iterations.find(item => item.id === requested) ?? iterations[0]
+  return { iterations, board: selected ? recentBoard(selected.id) : undefined }
+}
+
+// Prepare the configured iteration once, so the browser can join the same CLI work.
+export function warmDashboard() {
+  let preferred: string | undefined
+  try {
+    preferred = settings().preferredIteration
+  } catch {
+    // Surface missing project settings through the regular API when the page opens.
+    return
+  }
+  if (preferred && validId(preferred)) void getSnapshot(preferred).catch(() => undefined)
+  void listIterations().catch(() => undefined)
 }
 
 export async function actionTarget(iterationId: string, itemId: string) {
   const snapshot = await getSnapshot(iterationId)
+  const project = snapshot.issueProjects.get(itemId)
+  if (project) return { id: itemId, project, type: 'issue' as const }
   const item = snapshot.board.items.find(candidate => candidate.id === itemId)
   const target = snapshot.targets.get(itemId)
   if (!item || !target) throw new MeegleError('工作项不在此迭代可操作的范围内。', 404)

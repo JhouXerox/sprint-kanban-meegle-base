@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowDown, ArrowUp, ChevronDown, Copy } from 'lucide-react'
+import { ArrowDown, ArrowUp, CalendarDays, ChevronDown, ChevronsDownUp, ChevronsUpDown, Copy, ListFilter, Undo2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { getRisks, hasDates, sameSchedule, shortDate } from '../model'
@@ -11,6 +11,7 @@ import { copyGanttImage } from './gantt-screenshot'
 import { People } from './views'
 
 const msPerDay = 86_400_000
+const weekdays = ['日', '一', '二', '三', '四', '五', '六']
 const iterationPaddingDays = 15
 const dragThresholdPx = 4
 const titleOrder = new Intl.Collator('zh-CN', { numeric: true })
@@ -165,6 +166,7 @@ interface Drag {
   timeline: Timeline
   anchor: number
   originX: number
+  timelineLeft: number
   moved: boolean
 }
 
@@ -186,7 +188,7 @@ interface RangeDrag {
   moved: boolean
 }
 
-interface DragPoint { x: number; y: number }
+interface DragPoint { x: number; y: number; barOffset?: number }
 
 function DragTooltip({ start, end, point }: RequiredSchedule & { point: DragPoint }) {
   const span = Math.round((Date.parse(end) - Date.parse(start)) / msPerDay) + 1
@@ -314,6 +316,7 @@ function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps
     drag.current = {
       mode, pointer: event.pointerId, result: original, timeline,
       anchor: dayIndexAt(timeline, event.clientX, days.length), originX: event.clientX, moved: mode !== 'move',
+      timelineLeft: timeline.firstDay.getBoundingClientRect().left,
     }
     if (mode === 'move') suppressClick.current = false
     else {
@@ -324,8 +327,10 @@ function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps
 
   function nextAt(active: Drag, clientX: number) {
     const day = dayIndexAt(active.timeline, clientX, days.length)
-    return active.mode === 'move' ? movePlan(original, day - active.anchor, limits)
-      : updateEdge(original, active.mode, days[day])
+    if (active.mode === 'move') return movePlan(original, day - active.anchor, limits)
+    const from = days.indexOf(original[active.mode])
+    const edge = Math.max(0, Math.min(days.length - 1, from + day - active.anchor))
+    return updateEdge(original, active.mode, days[edge])
   }
 
   function move(event: PointerEvent<HTMLButtonElement>) {
@@ -335,7 +340,15 @@ function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps
     active.moved = true
     scrollDuringDrag(active.timeline, event.clientX)
     const next = nextAt(active, event.clientX)
-    setPoint({ x: event.clientX, y: event.clientY })
+    let barOffset = 0
+    if (active.mode === 'move') {
+      const { width, left } = active.timeline.firstDay.getBoundingClientRect()
+      const rawMove = event.clientX - active.originX + active.timelineLeft - left
+      const clamped = Math.max(limits.min * width, Math.min(limits.max * width, rawMove))
+      const wholeDays = (Date.parse(next.start) - Date.parse(original.start)) / msPerDay
+      barOffset = clamped - wholeDays * width
+    }
+    setPoint({ x: event.clientX, y: event.clientY, barOffset })
     if (active.result === original || !sameSchedule(active.result, next)) {
       active.result = next
       setPreview(next)
@@ -384,11 +397,15 @@ function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps
       onPointerCancel={event => finish(event, false)} onLostPointerCapture={event => finish(event, false)}
       onKeyDown={event => handleKey(event, edge)} />
 
+  const style = barStyle(start, end)
+  if (preview && point?.barOffset) style.translate = point.barOffset + 'px'
+  const duration = Math.round((Date.parse(plan.end) - Date.parse(plan.start)) / msPerDay) + 1
+  const barText = duration <= 2 ? duration + ' 天' : shortDate(plan.start) + '–' + shortDate(plan.end)
   return <div className={'timeline-bar gantt-bar' + (drafted ? ' is-draft' : '') + (preview ? ' is-dragging' : '')}
-    data-kind={kind} data-editable={editable} data-preview={Boolean(preview)} data-work-item={item.id} style={barStyle(start, end)}>
+    data-kind={kind} data-editable={editable} data-preview={Boolean(preview)} data-work-item={item.id} style={style}>
     {editable && original.start >= days[0] ? grip('start') : null}
     <button type="button" className="timeline-bar-open" data-movable={movable}
-      title={movable ? '拖动平移，单击查看详情' : undefined}
+      title={plan.start + ' 至 ' + plan.end + (movable ? ' · 拖动平移，单击查看详情' : '')}
       aria-label={'查看 ' + item.title + '，计划 ' + plan.start + ' 至 ' + plan.end + (movable ? '，可平移' : '')}
       onPointerDown={movable ? event => begin(event, 'move') : undefined}
       onPointerMove={movable ? move : undefined}
@@ -400,7 +417,7 @@ function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps
         if (!suppressClick.current || event.detail === 0) open(item)
         suppressClick.current = false
       }}>
-      {shortDate(plan.start)}{plan.start !== plan.end ? '–' + shortDate(plan.end) : ''}
+      {barText}
     </button>
     {editable && original.end <= last ? grip('end') : null}
     {preview && point ? <DragTooltip start={plan.start} end={plan.end} point={point} /> : null}
@@ -429,6 +446,8 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
     return focusItem ? { ...saved, check: 'all' as const, backend: 'all', testing: 'all' } : saved
   })
   const [copying, setCopying] = useState(false)
+  const [showFilters, setShowFilters] = useState(() =>
+    preferences.check !== 'all' || preferences.backend !== 'all' || preferences.testing !== 'all')
   const [copyStatus, setCopyStatus] = useState('')
   const panel = useRef<HTMLElement>(null)
   const viewport = useRef<HTMLElement>(null)
@@ -440,6 +459,16 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
     const start = chart?.querySelector('[data-iteration-start="true"]')
     if (!chart || !label || !start) return
     chart.scrollLeft += start.getBoundingClientRect().left - label.getBoundingClientRect().right
+  }
+  function scrollToToday() {
+    const chart = viewport.current
+    const label = chart?.querySelector('.timeline-header .timeline-label')
+    const date = chart?.querySelector('.timeline-date.is-today')
+    if (!chart || !label || !date) return
+    const bounds = date.getBoundingClientRect()
+    const left = label.getBoundingClientRect().right
+    const width = chart.getBoundingClientRect().right - left
+    chart.scrollLeft += bounds.left - left - Math.max(0, (width - bounds.width) / 2)
   }
   function changePreferences(next: GanttPreferences) {
     setPreferences(next)
@@ -496,6 +525,15 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
     const row = [...(viewport.current?.querySelectorAll<HTMLElement>('[data-item]') ?? [])]
       .find(element => element.dataset.item === focusItem)
     const title = row?.querySelector<HTMLElement>('.gantt-item-title')
+    const bar = row?.querySelector<HTMLElement>('.timeline-bar')
+    const chart = viewport.current
+    const label = row?.querySelector<HTMLElement>('.timeline-label')
+    if (bar && chart && label) {
+      const left = label.getBoundingClientRect().right
+      const width = chart.getBoundingClientRect().right - left
+      const bounds = bar.getBoundingClientRect()
+      chart.scrollLeft += bounds.left - left - Math.max(0, (width - bounds.width) / 2)
+    }
     title?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     title?.focus({ preventScroll: true })
   }, [iterationStart, focusItem, hasRows])
@@ -548,6 +586,8 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
     return next
   })
   const toggles = parents.filter(item => children.has(item.id))
+  const allCollapsed = toggles.every(item => collapsed.has(item.id))
+  const filterCount = activeRoles.length + Number(check !== 'all')
   const backgrounds = days.map(day => <span key={day} className={'gantt-day-cell' + dayStyle(day)} aria-hidden />)
 
   function row(item: WorkItem, level: string, childCount = 0) {
@@ -595,22 +635,26 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
         </p>
       </div>
       <div className="gantt-head-actions">
-        {toggles.length ? <>
-          <Button variant="outline" className="btn-secondary" onClick={() => setCollapsed(new Set())}>展开全部</Button>
-          <Button variant="outline" className="btn-secondary" onClick={() => setCollapsed(new Set(toggles.map(item => item.id)))}>折叠全部</Button>
-        </> : null}
-        {iterationStart ? <Button variant="outline" className="btn-secondary" onClick={scrollToIteration}>回到迭代开始</Button> : null}
+        {toggles.length ? <Button variant="outline" className="btn-secondary" aria-label={allCollapsed ? '展开全部' : '折叠全部'}
+          title={allCollapsed ? '展开全部' : '折叠全部'} onClick={() => setCollapsed(allCollapsed ? new Set() : new Set(toggles.map(item => item.id)))}>
+          {allCollapsed ? <ChevronsUpDown /> : <ChevronsDownUp />}
+        </Button> : null}
+        {days.includes(today) ? <Button variant="outline" className="btn-secondary" onClick={scrollToToday}><CalendarDays />今天</Button> : null}
+        {iterationStart ? <Button variant="outline" className="btn-secondary" aria-label="回到迭代开始" onClick={scrollToIteration}>迭代开始</Button> : null}
+        <Button className="btn-secondary" variant="outline" aria-expanded={showFilters} aria-controls="gantt-filters" onClick={() => setShowFilters(!showFilters)}>
+          <ListFilter />排序与筛选{filterCount ? ' · ' + filterCount : ''}
+        </Button>
         <Button type="button" variant="outline" className="btn-secondary" onClick={() => void copyLongScreenshot()} disabled={!hasRows || copying}>
           <Copy aria-hidden />{copying ? '正在生成长截图…' : '复制长截图'}
         </Button>
-        <Button variant="outline" className="btn-secondary" onClick={discard} disabled={busy || !draftIds.size}>放弃本地调整</Button>
+        {draftIds.size ? <Button variant="outline" className="btn-secondary" onClick={discard} disabled={busy}><Undo2 />放弃本地调整</Button> : null}
         <Button className="btn-primary" onClick={sync} disabled={busy || !draftIds.size}>
           {busy && draftIds.size ? '正在写回 ' + draftIds.size + ' 项…' : '写回飞书'}
         </Button>
       </div>
     </div>
     <p className="gantt-copy-status" role="status">{copyStatus}</p>
-    <div className="gantt-view-tools">
+    <div className="gantt-view-tools" id="gantt-filters" hidden={!showFilters}>
       <label className="gantt-view-field">
         <span>排序</span>
         <Select value={order} onValueChange={value => changePreferences({ ...preferences, order: value as OrderKey })}>
@@ -647,6 +691,10 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
         </Select>
       </label>)}
       {check !== 'all' ? <span className="gantt-review-count" role="status">{shown.length} 项任务</span> : null}
+      {filterCount ? <Button variant="ghost" onClick={() => {
+        changePreferences({ ...preferences, check: 'all', backend: 'all', testing: 'all' })
+        setCollapsed(new Set())
+      }}>清除甘特图筛选</Button> : null}
     </div>
     <div className="gantt-legend-bar">
       <div className="legend-items">
@@ -667,7 +715,7 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
           <div className="gantt-cells">
             {days.map(day => <div key={day} data-day={day} data-outside={outsideIteration(day)}
               data-boundary={day === iterationStart || day === afterIteration} data-iteration-start={day === iterationStart}
-              className={'timeline-date gantt-day-head' + dayStyle(day)}><span>{shortDate(day)}</span></div>)}
+              className={'timeline-date gantt-day-head' + dayStyle(day)}><span>周{weekdays[new Date(day).getUTCDay()]}</span><strong>{shortDate(day)}</strong></div>)}
           </div>
         </div>
         {topRows.map(item => {

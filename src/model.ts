@@ -42,6 +42,8 @@ export interface WorkItem {
 }
 
 export interface Board {
+  project: string
+  revalidate?: boolean
   iteration: Iteration & { schedule: Schedule }
   items: WorkItem[]
   capturedAt: string
@@ -68,7 +70,8 @@ export type ScheduleWriteResult = { itemId: string } & (
 export type FlowAction = 'confirm' | 'rollback'
 
 export interface WorkItemActions {
-  transitions: { action: FlowAction; nodeKey?: string; label: string }[]
+  transitions: Array<{ action: FlowAction; nodeKey?: string; label: string } |
+    { action: 'change-state'; transitionId: string; from: string; to: string; label: string }>
   taskNodes: { key: string; name: string }[]
   deleteTask: boolean
   planNotice?: string
@@ -76,6 +79,7 @@ export interface WorkItemActions {
 
 export type WorkItemAction =
   | { kind: 'transition'; action: FlowAction; nodeKey?: string; reason?: string }
+  | { kind: 'change-state'; transitionId: string; from: string; to: string }
   | { kind: 'create-task'; nodeKey: string; name: string }
   | { kind: 'delete-task'; reason?: string }
 

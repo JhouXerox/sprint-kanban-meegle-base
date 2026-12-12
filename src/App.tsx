@@ -1,25 +1,31 @@
 import { useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react'
-import { AlignLeft, ArrowLeft, ArrowRight, CircleAlert, Columns3, ExternalLink, List, RefreshCw, Search, TriangleAlert, X } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
+import { AlignLeft, ArrowUpRight, CalendarRange, ChevronRight, CircleAlert, CodeXml, Columns3, ExternalLink, FlaskConical, Info, Layers, LayoutDashboard, List, NotebookText, PanelLeft, RefreshCw, Search, TriangleAlert, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { fetchBoard, fetchIterations, saveSchedules, submitWorkItemAction } from './api'
+import { fetchBoard, fetchStartup, saveSchedules, submitWorkItemAction } from './api'
 import { Gantt } from './features/gantt'
+import { AgileView } from './features/agile'
 import { IterationProgress, Kanban, People, RiskQueue } from './features/views'
 import { WorkItemOperations } from './features/work-item-actions'
 import { dayAtShanghai, getRisks, sameSchedule, shortDate } from './model'
 import type { Board, Iteration, Kind, RequiredSchedule, ScheduleChange, WorkItem, WorkItemAction } from './model'
 import './App.css'
+import './features/agile.css'
 
 const views = [
-  { id: 'board', title: '站会看板', description: '按阶段查看工作项，找到今天要跟进的卡片。', icon: Columns3 },
-  { id: 'progress', title: '迭代跟踪', description: '查看当前迭代的工作项和完成情况。', icon: List },
-  { id: 'risk', title: '风险队列', description: '查找阻塞、逾期和缺少排期的工作项。', icon: CircleAlert },
-  { id: 'gantt', title: '迭代甘特图', description: '展开需求查看所属任务、责任人和计划排期。', icon: AlignLeft },
+  { id: 'project', title: '项目总览', icon: LayoutDashboard },
+  { id: 'development', title: '开发任务', icon: CodeXml },
+  { id: 'testing', title: '测试与缺陷', icon: FlaskConical },
+  { id: 'requirements', title: '需求交付', icon: NotebookText },
+  { id: 'iteration', title: '迭代计划', icon: CalendarRange },
+  { id: 'board', title: '站会看板', icon: Columns3 },
+  { id: 'gantt', title: '迭代甘特图', icon: AlignLeft },
+  { id: 'progress', title: '迭代跟踪', icon: List },
+  { id: 'risk', title: '风险队列', icon: CircleAlert },
 ] as const
 
 type ViewId = typeof views[number]['id']
@@ -29,7 +35,7 @@ const dateTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', m
 
 function initialView() {
   const id = new URLSearchParams(window.location.search).get('view')
-  return views.find(view => view.id === id)?.id ?? 'board'
+  return views.find(view => view.id === id)?.id ?? 'project'
 }
 
 function updateUrl(key: string, value: string) {
@@ -81,10 +87,16 @@ function Detail({ item, parent, tasks, today, busy, iterationId, revision, close
   const risks = getRisks(item, today)
   return <Drawer code={item.kind + ' · #' + item.id} title={item.title} close={close}
     footer={<Button className="btn-secondary" variant="outline" onClick={jump}>在甘特图中查看</Button>}>
-    {item.kind !== '缺陷' ? <WorkItemOperations item={item} iterationId={iterationId}
-      revision={revision} busy={busy} submit={submit} /> : null}
+    <WorkItemOperations item={item} iterationId={iterationId}
+      revision={revision} busy={busy} submit={submit} />
     <dl className="drawer-grid">
       <dt className="drawer-label">责任人</dt><dd className="drawer-val"><People item={item} /></dd>
+      {(item.requirementRoles ?? parent?.requirementRoles) ? <>
+        <dt className="drawer-label">后端人员</dt><dd className="drawer-val">{(item.requirementRoles ?? parent?.requirementRoles)?.backend.map(owner => owner.name).join('、') || '未分配'}</dd>
+        <dt className="drawer-label">测试人员</dt><dd className="drawer-val">{(item.requirementRoles ?? parent?.requirementRoles)?.testing.map(owner => owner.name).join('、') || '未分配'}</dd>
+      </> : null}
+      {item.estimate ? <><dt className="drawer-label">{item.estimate.source === 'nodes' ? '节点估分合计' : '任务估分'}</dt>
+        <dd className="drawer-val">{item.estimate.points} 点</dd></> : null}
       <dt className="drawer-label">看板阶段</dt><dd className="drawer-val">{item.stage}</dd>
       <dt className="drawer-label">飞书状态</dt><dd className="drawer-val">{item.status || '—'}</dd>
       <dt className="drawer-label">流程节点</dt><dd className="drawer-val">{item.nodes.join('、') || '—'}</dd>
@@ -97,7 +109,7 @@ function Detail({ item, parent, tasks, today, busy, iterationId, revision, close
     {tasks.length ? <div className="drawer-child-list">
       <h3>任务 · {tasks.length} 项</h3>
       {tasks.map(task => <button key={task.id} type="button" onClick={() => openTask(task.id)}>
-        <span>{task.title}</span><span className="drawer-label">{task.status}</span>
+        <span>{task.title}<small><People item={task} /> · {shortDate(task.schedule.end)}</small></span><span className="drawer-label">{task.status}</span>
       </button>)}
     </div> : null}
     {item.editable ? <form className="detail-form" onSubmit={save} onChange={() => setDateError('')}>
@@ -128,23 +140,28 @@ function App() {
   const [search, setSearch] = useState('')
   const [detailId, setDetailId] = useState<string>()
   const [showDataSpec, setShowDataSpec] = useState(false)
+  const [sidebarHidden, setSidebarHidden] = useState(false)
   const [ganttFocus, setGanttFocus] = useState<{ id: string; sequence: number }>()
   const [drafts, setDrafts] = useState<Record<string, ScheduleChange>>({})
   const [feedback, setFeedback] = useState('')
   const [syncErrors, setSyncErrors] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const writing = useRef(false)
+  const initialBoard = useRef<Board | undefined>(undefined)
   const selectedView = views.find(view => view.id === viewId) ?? views[0]
 
   useEffect(() => {
     const controller = new AbortController()
-    fetchIterations(controller.signal).then(data => {
+    const fromUrl = new URLSearchParams(window.location.search).get('iteration')
+    fetchStartup(controller.signal, fromUrl).then(({ iterations: data, board: cached }) => {
+      if (controller.signal.aborted) return
       setIterations(data)
-      const fromUrl = new URLSearchParams(window.location.search).get('iteration')
       const chosen = data.find(item => item.id === fromUrl) ?? data[0]
       if (chosen) {
+        initialBoard.current = cached
+        if (cached) setSnapshot(cached)
         setIterationId(chosen.id)
-        setBoardPending(true)
+        setBoardPending(!cached || !!cached.revalidate)
       }
     }).catch((error: Error) => {
       if (!controller.signal.aborted) setListError(error.message)
@@ -156,9 +173,17 @@ function App() {
 
   useEffect(() => {
     if (!iterationId) return
+    const cached = initialBoard.current
+    initialBoard.current = undefined
+    if (cached?.iteration.id === iterationId && !cached.revalidate) return
     const controller = new AbortController()
-    fetchBoard(iterationId, controller.signal, boardRefresh > 0).then(data => {
-      if (!controller.signal.aborted) setSnapshot(data)
+    fetchBoard(iterationId, controller.signal, boardRefresh > 0 || !!cached?.revalidate).then(async data => {
+      if (controller.signal.aborted) return
+      setSnapshot(data)
+      if (data.revalidate) {
+        const latest = await fetchBoard(iterationId, controller.signal, true)
+        if (!controller.signal.aborted) setSnapshot(latest)
+      }
     }).catch((error: Error) => {
       if (!controller.signal.aborted) setBoardError(error.message)
     }).finally(() => {
@@ -185,22 +210,23 @@ function App() {
   const people = [...new Map(all.flatMap(item => item.owners).map(person => [person.id, person])).values()]
     .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
   const query = search.trim().toLowerCase()
+  const matches = (item: WorkItem) => item.title.toLowerCase().includes(query) || item.id.includes(query) ||
+    item.owners.some(person => person.name.toLowerCase().includes(query)) ||
+    [...(item.requirementRoles?.backend ?? []), ...(item.requirementRoles?.testing ?? [])].some(person => person.name.toLowerCase().includes(query))
+  const matchingParents = new Set(query ? all.filter(item => item.kind === '需求' && matches(item)).map(item => item.id) : [])
   const visible = all.filter(item => (kind === '全部' || item.kind === kind) &&
     (owner === 'all' || (owner === 'unassigned' ? item.owners.length === 0 : item.owners.some(person => person.id === owner))) &&
-    (!query || item.title.toLowerCase().includes(query) || item.id.includes(query)))
+    (!query || matches(item) || matchingParents.has(item.parentId ?? '')))
   const detail = all.find(item => item.id === detailId)
   const today = board ? dayAtShanghai(new Date(board.capturedAt)) : ''
   const riskCount = visible.filter(item => getRisks(item, today).length).length
 
   function chooseView(id: ViewId) {
+    if (id !== 'board' && id !== 'gantt' && id !== 'risk' && id !== 'progress') setKind('全部')
     setViewId(id)
     setGanttFocus(undefined)
     updateUrl('view', id)
-  }
-
-  function stepView(offset: number) {
-    const current = views.findIndex(view => view.id === viewId)
-    chooseView(views[(current + offset + views.length) % views.length].id)
+    window.scrollTo(0, 0)
   }
 
   function jumpToGantt(item: WorkItem) {
@@ -216,6 +242,7 @@ function App() {
   function chooseIteration(id: string) {
     if (id === iterationId) return
     setIterationId(id)
+    setBoardRefresh(0)
     setBoardPending(true)
     setBoardError('')
     setOwner('all')
@@ -308,69 +335,93 @@ function App() {
     }
   }
 
-  return <div className="app-shell">
+  const dimension = viewId === 'project' || viewId === 'development' || viewId === 'testing' ||
+    viewId === 'requirements' || viewId === 'iteration' ? viewId : null
+  const pending = busy || boardPending || listPending
+  const filtered = Boolean(query || owner !== 'all' || kind !== '全部')
+  const iteration = board?.iteration
+  const recent = iterations.filter(entry => entry.id !== iterationId).slice(0, 3)
+
+  return <div className="app-shell" data-collapsed={sidebarHidden}>
     <aside className="sidebar" aria-label="主导航">
       <div>
-        <div className="brand-row">
-          <svg className="brand-mark" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75}
-            strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-            <rect x="3" y="3" width="18" height="18" rx="4" />
-            <path d="M8 15v-4m4 4V8m4 7v-5" />
-          </svg>
-          <div><div className="brand-title">敏捷看板</div><div className="brand-sub">飞书项目数据</div></div>
+        <div className="brand-row"><div className="ag-brand"><Layers size={21} strokeWidth={2.15} /></div>
+          <div><div className="brand-title">迭代工作台</div><div className="brand-sub">飞书项目</div></div>
         </div>
-        <div className="nav-section-label">工作视图</div>
-        <nav className="nav-list" aria-label="工作视图">
-          {views.map(({ id, title, icon: Icon }) =>
-            <button type="button" key={id} className={'nav-tab' + (id === viewId ? ' is-active' : '')}
-              data-view={id} aria-label={title} aria-current={id === viewId ? 'page' : undefined} onClick={() => chooseView(id)}>
-              <Icon strokeWidth={1.75} aria-hidden /><span>{title}</span>
-              {id === 'risk' && board ? <span className="nav-badge" aria-hidden>{riskCount}</span> : null}
-            </button>,
-          )}
-        </nav>
+        {['工作视图', '协作工具'].map((group, index) => <section key={group}>
+          <div className="nav-section-label">{group}</div>
+          <nav className="nav-list" aria-label={group}>
+            {(index ? views.slice(5) : views.slice(0, 5)).map(({ id, title, icon: Icon }) =>
+              <button type="button" key={id} className={'nav-tab' + (id === viewId ? ' is-active' : '')}
+                data-view={id} aria-label={title} aria-current={id === viewId ? 'page' : undefined} onClick={() => chooseView(id)}>
+                <Icon strokeWidth={1.8} aria-hidden /><span>{title}</span>
+                {id === 'risk' && board ? <span className="nav-badge" aria-hidden>{riskCount}</span> : null}
+                {id === 'gantt' && activeDrafts.length ? <span className="nav-badge">{activeDrafts.length}</span> : null}
+              </button>,
+            )}
+          </nav>
+        </section>)}
+        {recent.length ? <div className="ag-recent"><div className="nav-section-label">其他迭代</div>
+          {recent.map(entry => <button key={entry.id} title={entry.title} disabled={busy} onClick={() => chooseIteration(entry.id)}>
+            <CalendarRange size={14} /><span>{entry.title}</span>
+          </button>)}</div> : null}
       </div>
       <div className="sidebar-footer">
-        <button className="sidebar-btn" type="button" onClick={() => setShowDataSpec(true)}>查看数据口径</button>
-        <div className="sidebar-footnote">本机看板<span>通过 Meegle CLI 读取飞书项目</span></div>
+        <button className="sidebar-btn" type="button" onClick={() => setShowDataSpec(true)}><Info size={15} />数据口径</button>
+        <div className="ag-source" data-ready={!!board && !boardError}><i />Meegle CLI</div>
       </div>
     </aside>
     <main className="main-area">
-      <header className="page-header">
-        <div>
-          <div className="breadcrumb"><span className="breadcrumb-dot" />
-            <span>飞书项目{board ? ' / 快照 ' + dateTime.format(new Date(board.capturedAt)) + ' UTC+8' : ''}</span>
-            <button type="button" className="chart-refresh" aria-label="刷新飞书数据" title="刷新飞书数据"
-              onClick={refresh} disabled={listPending || boardPending || busy}>
-              <RefreshCw size={13} className={listPending || boardPending ? 'animate-spin' : ''} />
-            </button>
-          </div>
-          <h1 className="page-title">{selectedView.title}</h1>
-          <p className="page-subtitle">{selectedView.description}</p>
-        </div>
-        <div className="iteration-control">
-          <label className="control-label" htmlFor="iteration-select">迭代范围</label>
-          <div className="select-wrap">
+      <header className="ag-topbar">
+        <div className="ag-path">
+          <select className="ag-mobile-view" aria-label="选择工作视图" value={viewId} onChange={event => chooseView(event.target.value as ViewId)}>
+            {views.map(entry => <option key={entry.id} value={entry.id}>{entry.title}</option>)}
+          </select>
+          <button aria-label={sidebarHidden ? '展开侧栏' : '收起侧栏'} className="ag-sidebar-toggle" onClick={() => setSidebarHidden(value => !value)}>
+            <PanelLeft size={17} /></button>
+          <span>{board?.project || '飞书项目'}</span><ChevronRight size={13} />
+          <div className="iteration-control">
             <Select value={iterationId} onValueChange={chooseIteration} disabled={!iterations.length || busy}>
               <SelectTrigger id="iteration-select" aria-label="迭代范围" className="select-input iteration-select">
-                <SelectValue placeholder="选择迭代" />
+                <SelectValue placeholder={listPending ? '正在读取迭代…' : '选择迭代'} />
               </SelectTrigger>
-              <SelectContent>{iterations.map(item => <SelectItem value={item.id} key={item.id}>{item.title}</SelectItem>)}</SelectContent>
+              <SelectContent>{iterations.map(entry => <SelectItem value={entry.id} key={entry.id}>{entry.title}</SelectItem>)}</SelectContent>
             </Select>
           </div>
         </div>
+        <div className="ag-sync">
+          <span>{boardPending || listPending ? '正在读取飞书项目…' : board ? '更新于 ' + dateTime.format(new Date(board.capturedAt)) : ''}</span>
+          <button type="button" className="chart-refresh" aria-label="刷新飞书数据" title="刷新飞书数据" onClick={refresh} disabled={pending}>
+            <RefreshCw size={15} className={listPending || boardPending ? 'animate-spin' : ''} />
+          </button>
+        </div>
       </header>
+      <div className="ag-body">
+        <div className="ag-heading">
+          <div><h1 className="page-title">{selectedView.title}</h1>
+            {iteration ? <p className="ag-subtitle"><CalendarRange size={14} />{iteration.title}
+              <span>{shortDate(iteration.schedule.start)} – {shortDate(iteration.schedule.end)}</span>
+              {iteration.status ? <span className="ag-phase">{iteration.status}</span> : null}
+            </p> : null}
+          </div>
+          {board && viewId !== 'gantt' ? <div className="ag-heading-actions">
+            {activeDrafts.length ? <Button variant="outline" className="btn-secondary" disabled={pending} onClick={() => void sync()}>
+              写回飞书 · {activeDrafts.length}
+            </Button> : null}
+            <Button className="btn-primary" onClick={() => chooseView('gantt')}><AlignLeft size={16} />甘特排期<ArrowUpRight size={14} /></Button>
+          </div> : null}
+        </div>
       {listError || boardError ? <div role="alert" className="notice error"><TriangleAlert size={16} /><span>{listError || boardError}</span>
         <Button size="sm" className="btn-secondary" variant="outline" onClick={refresh}>重试</Button></div> : null}
       {board ? <>
         <section className="filter-toolbar" aria-label="筛选工具栏">
           <div className="toolbar-left">
-            <div className="filter-types chip-group" role="group" aria-label="类型筛选">
+            {!dimension ? <div className="filter-types chip-group" role="group" aria-label="类型筛选">
               {filters.map(filter =>
                 <button key={filter} type="button" className={'chip-btn' + (kind === filter ? ' is-active' : '')}
                   aria-pressed={kind === filter} onClick={() => { setGanttFocus(undefined); setKind(filter) }}>{filter}</button>,
               )}
-            </div>
+            </div> : null}
             <div className="select-wrap">
               <Select value={owner} onValueChange={value => { setGanttFocus(undefined); setOwner(value) }}>
                 <SelectTrigger className="select-input" aria-label="责任人"><SelectValue /></SelectTrigger>
@@ -382,19 +433,18 @@ function App() {
           </div>
           <div className="toolbar-right">
             <div className="search-wrap"><Search className="search-icon" strokeWidth={1.75} aria-hidden />
-              <Input className="search-input" type="search" aria-label="搜索标题或编号" placeholder="搜索标题或编号"
+              <Input className="search-input" type="search" aria-label="搜索标题或编号" placeholder="搜索工作项、编号或人员"
                 value={search} onChange={event => { setGanttFocus(undefined); setSearch(event.target.value) }} />
             </div>
-            <button type="button" className="btn-ghost" onClick={() => { setGanttFocus(undefined); setKind('全部'); setOwner('all'); setSearch('') }}>清除筛选</button>
+            {filtered ? <button type="button" className="btn-ghost" onClick={() => { setGanttFocus(undefined); setKind('全部'); setOwner('all'); setSearch('') }}>清除筛选</button> : null}
           </div>
         </section>
-        <div className={viewId === 'gantt' ? 'scope-line sr-only' : 'scope-line summary-line'}>
-          <span>{board.iteration.title} · {shortDate(board.iteration.schedule.start)}–{shortDate(board.iteration.schedule.end)} · {visible.length} / {all.length} 项</span>
-          {activeDrafts.length ? <Badge variant="secondary">{activeDrafts.length} 项本地调整</Badge> : null}
-        </div>
+        {activeDrafts.length && viewId !== 'gantt' ? <p className="ag-draft-note">含 {activeDrafts.length} 项本地排期调整，写回后同步到飞书。</p> : null}
         {board.warnings.length ? <details className="notice"><summary>{board.warnings.length} 条取数提示</summary>
           <ul>{board.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul></details> : null}
         {syncErrors.length ? <div className="notice error" role="alert"><ul>{syncErrors.map(error => <li key={error}>{error}</li>)}</ul></div> : null}
+        {dimension ? <AgileView key={iterationId + ':' + dimension} dimension={dimension} board={board} items={visible} all={all}
+          today={today} iterations={iterations} selectIteration={chooseIteration} open={item => setDetailId(item.id)} navigate={chooseView} busy={busy} /> : null}
         {viewId === 'gantt' ? <Gantt key={iterationId + ':' + kind + ':' + owner + ':' + search + ':' + (ganttFocus?.sequence ?? 0)}
           all={all} items={visible} iteration={board.iteration.schedule} iterationTitle={board.iteration.title} today={today}
           open={item => setDetailId(item.id)}
@@ -405,12 +455,8 @@ function App() {
       </> : listPending || boardPending || (iterationId && !boardError)
         ? <div className="loading" role="status"><p>正在读取飞书项目…</p><Skeleton className="h-20" /><Skeleton className="h-64" /></div>
         : !listError && !boardError ? <p className="empty">当前账号没有可读的迭代。</p> : null}
+      </div>
     </main>
-    <div className="switcher-pill" role="region" aria-label="视图切换">
-      <button className="pill-arrow" type="button" aria-label="上一个视图" onClick={() => stepView(-1)}><ArrowLeft size={16} strokeWidth={1.75} /></button>
-      <div className="pill-center"><div className="pill-title">{selectedView.title}</div><div className="pill-sub">切换工作视图</div></div>
-      <button className="pill-arrow" type="button" aria-label="下一个视图" onClick={() => stepView(1)}><ArrowRight size={16} strokeWidth={1.75} /></button>
-    </div>
     <p className={'toast' + (feedback ? ' is-visible' : '')} role="status" aria-live="polite">{feedback}</p>
     {detail ? <Detail key={detail.id} item={detail} parent={all.find(item => item.id === detail.parentId)}
       tasks={all.filter(item => item.parentId === detail.id)}
@@ -420,6 +466,10 @@ function App() {
     {showDataSpec ? <Drawer code="飞书项目" title="数据口径" close={() => setShowDataSpec(false)}>
       <p className="drawer-desc">工作项来自本机 Meegle CLI 读取的迭代快照。任务沿所属需求展示，责任人取该工作项自己的名单。</p>
       <dl className="drawer-grid">
+        <dt className="drawer-label">项目范围</dt><dd>空间迭代列表来自飞书。总览、交付日历和任务统计基于所选迭代与当前筛选。</dd>
+        <dt className="drawer-label">完成率</dt><dd>完成任务数除以有效任务数。按任务计数，剔除已终止项。需求清单统计该需求全部子任务。</dd>
+        <dt className="drawer-label">开发与测试</dt><dd>先看任务名称，再看流程节点，最后核对所属需求的后端或测试人员。无法确定的任务保留在总览和站会看板。</dd>
+        <dt className="drawer-label">任务点检</dt><dd>按未完成任务的计划结束日计算，今天取飞书快照当天。估分只合计已有分数的任务。</dd>
         <dt className="drawer-label">在制</dt><dd className="drawer-val">开发中、待验证和验证中。</dd>
         <dt className="drawer-label">风险</dt><dd className="drawer-val">阻塞、逾期、节点延期、未映射或排期不完整。</dd>
         <dt className="drawer-label">时间轴</dt><dd className="drawer-val">按天显示。迭代前后各保留 15 天。</dd>

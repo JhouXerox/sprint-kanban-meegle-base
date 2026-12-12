@@ -102,7 +102,27 @@ function subtaskIn(nodes: WorkflowNode[], id: string) {
   return undefined
 }
 
-async function context(target: Awaited<ReturnType<typeof actionTarget>>) {
+type ActionTarget = Awaited<ReturnType<typeof actionTarget>>
+
+async function issueActions(project: string, itemId: string): Promise<WorkItemActions> {
+  const people = await cli<Array<{ user_key: string }>>('user', 'search', '--project-key', project,
+    '--user-keys', '["current_login_user()"]')
+  if (!people[0]?.user_key) throw new MeegleError('无法核对当前飞书用户。')
+  const data = await cli<{
+    state_key: string; state_name: string
+    transition?: Array<{ id: string | number; state_key: string; state_name: string }>
+  }>('workflow', 'list-state-transitions', '--project-key', project, '--work-item-id', itemId,
+    '--work-item-type', 'issue', '--user-key', people[0].user_key)
+  return {
+    taskNodes: [], deleteTask: false,
+    transitions: (data.transition ?? []).map(entry => ({
+      action: 'change-state', transitionId: String(entry.id), from: data.state_key, to: entry.state_key,
+      label: data.state_name + ' → ' + entry.state_name,
+    })),
+  }
+}
+
+async function context(target: Exclude<ActionTarget, { type: 'issue' }>) {
   const scope = { project: target.project, parentId: target.parentId ?? target.id }
   const nodes = target.type === 'story' && target.mode !== '节点流' ? []
     : await readWorkflow(scope.project, scope.parentId)
@@ -112,7 +132,9 @@ async function context(target: Awaited<ReturnType<typeof actionTarget>>) {
 }
 
 export async function readWorkItemActions(iterationId: string, itemId: string): Promise<WorkItemActions> {
-  const { scope, nodes, found } = await context(await actionTarget(iterationId, itemId))
+  const target = await actionTarget(iterationId, itemId)
+  if (target.type === 'issue') return issueActions(target.project, itemId)
+  const { scope, nodes, found } = await context(target)
   const transitions: WorkItemActions['transitions'] = found
     ? [{ action: found.task.is_finished ? 'rollback' : 'confirm', label: found.task.is_finished ? '重新打开任务' : '完成任务' }]
     : nodes.filter(node => node.basic.status === 'doing' || node.basic.status === 'finished')
@@ -194,7 +216,23 @@ async function deleteTask(scope: PlanScope, node: WorkflowNode, itemId: string, 
 
 export async function performWorkItemAction(iterationId: string, itemId: string, action: WorkItemAction) {
   const target = await actionTarget(iterationId, itemId)
-  return withItemWrite(iterationId, target.parentId ?? target.id, async () => {
+  const lockId = target.type === 'issue' ? target.id : target.parentId ?? target.id
+  return withItemWrite(iterationId, lockId, async () => {
+    if (target.type === 'issue') {
+      if (action.kind !== 'change-state') throw new MeegleError('请选择缺陷状态。', 400)
+      const allowed = await issueActions(target.project, itemId)
+      const next = allowed.transitions.find(entry => entry.action === 'change-state' &&
+        entry.transitionId === action.transitionId && entry.from === action.from && entry.to === action.to)
+      if (!next) throw new MeegleError('缺陷状态已变化。请刷新后重新选择。', 409)
+      const args = ['--project-key', target.project, '--work-item-id', itemId]
+      await cli('workflow', 'transition-state', ...args, '--transition-id', action.transitionId)
+      const result = await cli<{ work_item_attribute?: { work_item_status?: { key: string } } }>('workitem', 'get', ...args)
+      if (result.work_item_attribute?.work_item_status?.key !== action.to) {
+        throw new MeegleError('飞书项目尚未确认缺陷状态。请刷新后核对。', 409)
+      }
+      return { message: '缺陷已流转，' + next.label }
+    }
+    if (action.kind === 'change-state') throw new MeegleError('请选择状态流缺陷。', 400)
     const { scope, nodes, found } = await context(target)
     if (action.kind === 'create-task') {
       const node = nodes.find(entry => entry.basic.node_key === action.nodeKey)

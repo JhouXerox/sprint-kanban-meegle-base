@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Connect, Plugin } from 'vite'
 import type { Schedule, ScheduleChange, WorkItemAction } from '../src/model.ts'
 import { MeegleError } from './cli.ts'
-import { listIterations, readBoard, updateSchedule, updateSchedules, validId } from './meegle.ts'
+import { listIterations, readBoard, readStartup, updateSchedule, updateSchedules, validId, warmDashboard } from './meegle.ts'
 import { performWorkItemAction, readWorkItemActions } from './work-item-actions.ts'
 
 export interface LanAccess {
@@ -114,6 +114,9 @@ async function itemAction(request: IncomingMessage, origin: string) {
     action = { kind: 'create-task', nodeKey: input.nodeKey, name: input.name.trim() }
   } else if (input.kind === 'delete-task' && input.confirmed === true) {
     action = { kind: 'delete-task', reason }
+  } else if (input.kind === 'change-state' && validId(input.transitionId) &&
+      typeof input.from === 'string' && input.from && typeof input.to === 'string' && input.to) {
+    action = { kind: 'change-state', transitionId: input.transitionId, from: input.from, to: input.to }
   } else if (input.kind === 'transition' && (input.action === 'confirm' || input.action === 'rollback') &&
       (input.nodeKey === undefined || nodeKey(input.nodeKey))) {
     action = { kind: 'transition', action: input.action, nodeKey: input.nodeKey, reason }
@@ -129,8 +132,10 @@ function install(middlewares: Connect.Server, lan?: LanAccess) {
     void (async () => {
       const origin = requestOrigin(request, lan)
       const url = new URL(request.url || '/', origin)
-      if (request.method === 'GET' && url.pathname === '/iterations') {
-        send(response, 200, await listIterations())
+      if (request.method === 'GET' && url.pathname === '/startup') {
+        send(response, 200, await readStartup(url.searchParams.get('iteration')))
+      } else if (request.method === 'GET' && url.pathname === '/iterations') {
+        send(response, 200, await listIterations(url.searchParams.get('refresh') === '1'))
       } else if (request.method === 'GET' && url.pathname === '/board') {
         const id = url.searchParams.get('iteration')
         if (!validId(id)) throw new MeegleError('请选择有效的迭代。', 400)
@@ -171,7 +176,13 @@ function install(middlewares: Connect.Server, lan?: LanAccess) {
 export function meegleBridge(lan?: LanAccess): Plugin {
   return {
     name: 'sprint-kanban-meegle-bridge',
-    configureServer(server) { install(server.middlewares) },
-    configurePreviewServer(server) { install(server.middlewares, lan) },
+    configureServer(server) {
+      install(server.middlewares)
+      server.httpServer?.once('listening', warmDashboard)
+    },
+    configurePreviewServer(server) {
+      install(server.middlewares, lan)
+      server.httpServer.once('listening', warmDashboard)
+    },
   }
 }

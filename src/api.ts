@@ -10,8 +10,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return payload as T
 }
 
-export function fetchIterations(signal: AbortSignal) {
-  return request<Iteration[]>('/iterations', { signal })
+export function fetchStartup(signal: AbortSignal, iteration: string | null) {
+  const query = iteration ? '?' + new URLSearchParams({ iteration }) : ''
+  return request<{ iterations: Iteration[]; board?: Board }>('/startup' + query, { signal })
 }
 
 export function fetchBoard(iteration: string, signal: AbortSignal, refresh: boolean) {
