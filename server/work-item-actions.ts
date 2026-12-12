@@ -132,7 +132,7 @@ async function context(target: Exclude<ActionTarget, { type: 'issue' }>) {
 }
 
 export async function readWorkItemActions(iterationId: string, itemId: string): Promise<WorkItemActions> {
-  const target = await actionTarget(iterationId, itemId)
+  const target = await actionTarget(iterationId, itemId, true)
   if (target.type === 'issue') return issueActions(target.project, itemId)
   const { scope, nodes, found } = await context(target)
   const transitions: WorkItemActions['transitions'] = found
@@ -155,7 +155,7 @@ export async function readWorkItemActions(iterationId: string, itemId: string): 
     }
   } catch (error) {
     if (!(error instanceof MeegleError)) throw error
-    actions.planNotice = '计划表读取失败。请刷新操作，或在飞书项目中管理任务。'
+    actions.planNotice = '计划表读取失败，请重新加载操作。'
   }
   return actions
 }

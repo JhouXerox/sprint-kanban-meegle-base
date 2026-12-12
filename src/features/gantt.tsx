@@ -198,7 +198,7 @@ function DragTooltip({ start, end, point }: RequiredSchedule & { point: DragPoin
   </div>, document.body)
 }
 
-function UnscheduledTask({ item, days, open, apply }: Pick<BarProps, 'item' | 'days' | 'open' | 'apply'>) {
+function UnscheduledRange({ item, days, open, apply }: Pick<BarProps, 'item' | 'days' | 'open' | 'apply'>) {
   const drag = useRef<RangeDrag | null>(null)
   const suppressClick = useRef(false)
   const [range, setRange] = useState<{ start: number; end: number; point: DragPoint } | null>(null)
@@ -285,8 +285,8 @@ function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps
   const [preview, setPreview] = useState<RequiredSchedule | null>(null)
   const [point, setPoint] = useState<DragPoint | null>(null)
   if (!hasDates(item.schedule)) {
-    return item.kind === '任务' && item.editable && !busy
-      ? <UnscheduledTask item={item} days={days} open={open} apply={apply} />
+    return item.editable && !busy
+      ? <UnscheduledRange item={item} days={days} open={open} apply={apply} />
       : null
   }
 
@@ -451,6 +451,12 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
   const [copyStatus, setCopyStatus] = useState('')
   const panel = useRef<HTMLElement>(null)
   const viewport = useRef<HTMLElement>(null)
+  const editedRow = useRef<{ id: string; top: number } | null>(null)
+  function applyRange(item: WorkItem, next: RequiredSchedule) {
+    const row = viewport.current?.querySelector<HTMLElement>('[data-item="' + item.id + '"]')
+    if (row && order !== 'name') editedRow.current = { id: item.id, top: row.getBoundingClientRect().top }
+    apply(item, next)
+  }
   const iterationStart = hasDates(iteration) ? iteration.start : null
   const afterIteration = hasDates(iteration) ? addDays(iteration.end, 1) : null
   function scrollToIteration() {
@@ -537,6 +543,14 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
     title?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     title?.focus({ preventScroll: true })
   }, [iterationStart, focusItem, hasRows])
+  useLayoutEffect(() => {
+    const previous = editedRow.current
+    const chart = viewport.current
+    if (!previous || !chart) return
+    editedRow.current = null
+    const row = chart.querySelector<HTMLElement>('[data-item="' + previous.id + '"]')
+    if (row) chart.scrollTop += row.getBoundingClientRect().top - previous.top
+  }, [all])
   const matched = new Set(shown.map(item => item.id))
   const children = new Map<string, WorkItem[]>()
   for (const item of shown) {
@@ -619,7 +633,7 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
       </div>
       <div className="gantt-cells">
         {backgrounds}
-        {context ? null : <ScheduleBar item={item} days={days} today={today} busy={busy} drafted={draftIds.has(item.id)} open={open} apply={apply} />}
+        <ScheduleBar item={item} days={days} today={today} busy={busy} drafted={draftIds.has(item.id)} open={open} apply={applyRange} />
       </div>
     </div>
   }
@@ -704,7 +718,7 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
         {iterationStart ? <span className="legend-item"><span className="legend-swatch swatch-iter" />
           迭代 {shortDate(iterationStart)}–{shortDate(iteration.end)}</span> : null}
       </div>
-      <span>拖动时间条中间平移，两端调整天数 · 排期不完整的任务可拖选起止日</span>
+      <span>拖选空白行设置需求或任务排期，拖动时间条平移，两端调整天数</span>
     </div>
     {hasRows ? <section ref={viewport} className="gantt-scroll-wrap gantt-viewport" aria-label="迭代排期时间轴" tabIndex={0}>
       <div className="gantt-table">

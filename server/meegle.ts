@@ -12,6 +12,7 @@ interface Member {
 }
 
 interface WorkItemRole {
+  key?: string
   name?: string
   members?: Member[]
 }
@@ -27,7 +28,7 @@ interface WorkItemResult {
     role_members?: WorkItemRole[]
   }
   work_item_current_node?: Array<{ name: string; owners?: Member[] }>
-  work_item_fields?: Array<{ key: string; value: unknown }>
+  work_item_fields?: Array<{ key: string; name?: string; value: unknown }>
 }
 
 interface Reference {
@@ -49,8 +50,10 @@ interface NodeTask {
 }
 
 export interface WorkflowNode {
-  basic: { name: string; node_key: string; node_uuid?: string; status: string }
-  schedule?: { is_delayed?: boolean; points?: number | string | null }
+  basic: { name: string; node_key: string; node_uuid?: string; status: string; pre_node_keys?: string[] }
+  schedule?: { is_delayed?: boolean; points?: number | string | null; estimate_start_time?: number; estimate_finish_time?: number }
+  assignees?: { owners?: Member[]; role_assignees?: Record<string, Member[]> }
+  form_items?: Array<{ field_key: string; field_name: string; field_type: string; value: unknown; is_required?: boolean }>
   sub_tasks?: NodeTask[]
 }
 
@@ -99,7 +102,7 @@ function record(value: unknown): Record<string, unknown> {
     ? value as Record<string, unknown> : {}
 }
 
-function asDay(value: unknown): string | null {
+export function asDay(value: unknown): string | null {
   if (typeof value === 'number' && Number.isFinite(value) && value > 0) return dayAtShanghai(value)
   if (typeof value === 'string' && value) {
     if (/^\d{13}$/.test(value)) return dayAtShanghai(Number(value))
@@ -113,7 +116,7 @@ function asDay(value: unknown): string | null {
   return null
 }
 
-function scheduleOf(value: unknown): Schedule {
+export function scheduleOf(value: unknown): Schedule {
   if (Array.isArray(value)) return { start: asDay(value[0]), end: asDay(value[1]) }
   const fields = record(value)
   return { start: asDay(fields.start_time), end: asDay(fields.end_time) }
@@ -134,8 +137,9 @@ function itemUrl(space: string, type: string, id: string) {
     '/' + encodeURIComponent(type) + '/detail/' + encodeURIComponent(id)
 }
 
-async function itemDetail(id: string, project: string, fields: string[]) {
-  const result = await cli<WorkItemResult>('workitem', 'get', '--project-key', project, '--work-item-id', id, '--fields', JSON.stringify(fields))
+export async function itemDetail(id: string, project: string, fields: string[]) {
+  const result = await cli<WorkItemResult>('workitem', 'get', '--project-key', project, '--work-item-id', id, '--fields', JSON.stringify(fields),
+    ...(fields.includes('_all') ? ['--auto-paginate'] : []))
   if (!result.work_item_attribute || String(result.work_item_attribute.work_item_id) !== id) {
     throw new MeegleError('工作项详情缺少预期的工作项 ID。')
   }
@@ -225,7 +229,7 @@ function stageFrom(label: string, nodes: string[]): Stage {
   return '未映射'
 }
 
-function ownersFrom(members: Member[]): Owner[] {
+export function ownersFrom(members: Member[]): Owner[] {
   const owners = new Map<string, Owner>()
   for (const member of members) {
     const id = member.key || member.user_key
@@ -431,8 +435,10 @@ export function warmDashboard() {
   void listIterations().catch(() => undefined)
 }
 
-export async function actionTarget(iterationId: string, itemId: string) {
-  const snapshot = await getSnapshot(iterationId)
+export async function actionTarget(iterationId: string, itemId: string, forDisplay = false) {
+  if (forDisplay) await requireFeishuSession()
+  const cached = forDisplay && recentBoard(iterationId) ? snapshotCache.get(iterationId) : undefined
+  const snapshot = cached?.snapshot ?? await getSnapshot(iterationId)
   const project = snapshot.issueProjects.get(itemId)
   if (project) return { id: itemId, project, type: 'issue' as const }
   const item = snapshot.board.items.find(candidate => candidate.id === itemId)
@@ -466,7 +472,7 @@ export function withItemWrite<T>(iterationId: string, itemId: string, operation:
   })
 }
 
-function scheduleMilliseconds(schedule: ScheduleChange['after']) {
+export function scheduleMilliseconds(schedule: ScheduleChange['after']) {
   return [
     Date.parse(schedule.start + 'T00:00:00+08:00'),
     Date.parse(schedule.end + 'T23:59:59.999+08:00'),

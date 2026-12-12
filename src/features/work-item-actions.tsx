@@ -100,7 +100,10 @@ export function WorkItemOperations({ item, iterationId, revision, busy, submit }
           <Trash2 size={14} />删除任务
         </Button> : null}
       </div>
-      {actions.planNotice ? <p className="drawer-operation-status">{actions.planNotice}</p> : null}
+      {actions.planNotice ? <div className="drawer-operation-status">
+        <span>{actions.planNotice}</span>
+        <Button variant="outline" onClick={() => setRetry(value => value + 1)}>重试</Button>
+      </div> : null}
       {mode ? <form key={mode} className="drawer-operation-form" onSubmit={onSubmit}>
         {mode === 'flow' ? <>
           {transitions.length > 1 ? <div className="drawer-operation-field">

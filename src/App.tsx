@@ -1,16 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
-import type { FormEvent, ReactNode } from 'react'
-import { AlignLeft, ArrowUpRight, CalendarRange, ChevronRight, CircleAlert, CodeXml, Columns3, ExternalLink, FlaskConical, Info, Layers, LayoutDashboard, List, NotebookText, PanelLeft, RefreshCw, Search, TriangleAlert, X } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { AlignLeft, ArrowUpRight, CalendarRange, ChevronRight, CircleAlert, CodeXml, Columns3, FlaskConical, Info, Layers, LayoutDashboard, List, NotebookText, PanelLeft, RefreshCw, Search, TriangleAlert, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { fetchBoard, fetchStartup, saveSchedules, submitWorkItemAction } from './api'
+import { editDetails, fetchBoard, fetchStartup, saveSchedules, submitWorkItemAction } from './api'
 import { Gantt } from './features/gantt'
 import { AgileView } from './features/agile'
-import { IterationProgress, Kanban, People, RiskQueue } from './features/views'
-import { WorkItemOperations } from './features/work-item-actions'
+import { IterationProgress, Kanban, RiskQueue } from './features/views'
+import { WorkItemDrawer } from './features/work-item-drawer'
+import type { DetailEdit } from './item-detail'
 import { dayAtShanghai, getRisks, sameSchedule, shortDate } from './model'
 import type { Board, Iteration, Kind, RequiredSchedule, ScheduleChange, WorkItem, WorkItemAction } from './model'
 import './App.css'
@@ -63,65 +64,6 @@ function Drawer({ code, title, children, footer, close }: {
       </div>
     </DialogContent>
   </Dialog>
-}
-
-function Detail({ item, parent, tasks, today, busy, iterationId, revision, close, apply, jump, openTask, submit }: {
-  item: WorkItem; parent?: WorkItem; tasks: WorkItem[]; today: string; busy: boolean
-  iterationId: string; revision: number
-  close: () => void; apply: (item: WorkItem, after: RequiredSchedule) => void
-  jump: () => void; openTask: (id: string) => void; submit: (action: WorkItemAction) => Promise<void>
-}) {
-  const [dateError, setDateError] = useState('')
-  const save = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    const form = new FormData(event.currentTarget)
-    const start = String(form.get('start') || '')
-    const end = String(form.get('end') || '')
-    if (!start || !end || start > end) {
-      setDateError('计划结束日必须在开始日当日或之后。')
-      return
-    }
-    apply(item, { start, end })
-    close()
-  }
-  const risks = getRisks(item, today)
-  return <Drawer code={item.kind + ' · #' + item.id} title={item.title} close={close}
-    footer={<Button className="btn-secondary" variant="outline" onClick={jump}>在甘特图中查看</Button>}>
-    <WorkItemOperations item={item} iterationId={iterationId}
-      revision={revision} busy={busy} submit={submit} />
-    <dl className="drawer-grid">
-      <dt className="drawer-label">责任人</dt><dd className="drawer-val"><People item={item} /></dd>
-      {(item.requirementRoles ?? parent?.requirementRoles) ? <>
-        <dt className="drawer-label">后端人员</dt><dd className="drawer-val">{(item.requirementRoles ?? parent?.requirementRoles)?.backend.map(owner => owner.name).join('、') || '未分配'}</dd>
-        <dt className="drawer-label">测试人员</dt><dd className="drawer-val">{(item.requirementRoles ?? parent?.requirementRoles)?.testing.map(owner => owner.name).join('、') || '未分配'}</dd>
-      </> : null}
-      {item.estimate ? <><dt className="drawer-label">{item.estimate.source === 'nodes' ? '节点估分合计' : '任务估分'}</dt>
-        <dd className="drawer-val">{item.estimate.points} 点</dd></> : null}
-      <dt className="drawer-label">看板阶段</dt><dd className="drawer-val">{item.stage}</dd>
-      <dt className="drawer-label">飞书状态</dt><dd className="drawer-val">{item.status || '—'}</dd>
-      <dt className="drawer-label">流程节点</dt><dd className="drawer-val">{item.nodes.join('、') || '—'}</dd>
-      {parent ? <><dt className="drawer-label">所属需求</dt><dd className="drawer-val">
-        <button type="button" className="source-link" onClick={() => openTask(parent.id)}>{parent.title}</button>
-      </dd></> : null}
-      <dt className="drawer-label">计划日期</dt><dd className="drawer-val">{item.schedule.start || '—'} 至 {item.schedule.end || '—'}</dd>
-      <dt className="drawer-label">风险</dt><dd className="drawer-val">{risks.join('、') || '—'}</dd>
-    </dl>
-    {tasks.length ? <div className="drawer-child-list">
-      <h3>任务 · {tasks.length} 项</h3>
-      {tasks.map(task => <button key={task.id} type="button" onClick={() => openTask(task.id)}>
-        <span>{task.title}<small><People item={task} /> · {shortDate(task.schedule.end)}</small></span><span className="drawer-label">{task.status}</span>
-      </button>)}
-    </div> : null}
-    {item.editable ? <form className="detail-form" onSubmit={save} onChange={() => setDateError('')}>
-      <label>计划开始日<Input className="select-input" aria-label="计划开始日" name="start" type="date" required defaultValue={item.schedule.start ?? ''} /></label>
-      <label>计划结束日<Input className="select-input" aria-label="计划结束日" name="end" type="date" required defaultValue={item.schedule.end ?? ''} /></label>
-      {dateError ? <p className="form-message" role="alert">{dateError}</p> : null}
-      <Button className="btn-primary" type="submit" disabled={busy}>应用到看板</Button>
-    </form> : null}
-    <a className="source-link" href={item.url} target="_blank" rel="noreferrer">
-      {item.kind === '任务' ? '在飞书项目打开所属需求' : '在飞书项目打开工作项'}<ExternalLink size={14} />
-    </a>
-  </Drawer>
 }
 
 function App() {
@@ -306,6 +248,46 @@ function App() {
     }
   }
 
+  async function submitEdit(item: WorkItem, change: DetailEdit) {
+    if (writing.current || boardPending) throw new Error('看板正在同步，请稍后操作。')
+    writing.current = true
+    setBusy(true)
+    try {
+      const result = await editDetails({ iteration: iterationId, item: item.id }, change)
+      setFeedback(result.message)
+      if (change.type !== 'comment') refresh()
+    } finally {
+      writing.current = false
+      setBusy(false)
+    }
+  }
+
+  async function saveOne(item: WorkItem, dates: RequiredSchedule) {
+    if (writing.current || boardPending) throw new Error('看板正在同步，请稍后操作。')
+    const key = draftKey(item.id)
+    const before = drafts[key]?.before ?? item.schedule
+    writing.current = true
+    setBusy(true)
+    try {
+      const [result] = await saveSchedules([{ iterationId, itemId: item.id, parentId: item.parentId, before, after: dates }])
+      if (!result?.schedule) throw new Error(result?.error || '排期写入失败，请重试。')
+      const schedule = result.schedule
+      setSnapshot(current => current?.iteration.id === iterationId ? {
+        ...current, items: current.items.map(row => row.id === item.id ? { ...row, schedule } : row),
+      } : current)
+      setDrafts(current => {
+        const next = { ...current }
+        delete next[key]
+        return next
+      })
+      setFeedback('此工作项的排期已写回飞书。')
+      setSyncErrors([])
+    } finally {
+      writing.current = false
+      setBusy(false)
+    }
+  }
+
   async function sync() {
     if (writing.current || !activeDrafts.length) return
     writing.current = true
@@ -458,10 +440,10 @@ function App() {
       </div>
     </main>
     <p className={'toast' + (feedback ? ' is-visible' : '')} role="status" aria-live="polite">{feedback}</p>
-    {detail ? <Detail key={detail.id} item={detail} parent={all.find(item => item.id === detail.parentId)}
-      tasks={all.filter(item => item.parentId === detail.id)}
-      today={today} busy={busy || boardPending} iterationId={iterationId} revision={boardRefresh}
+    {detail ? <WorkItemDrawer key={detail.id} item={detail} all={all}
+      today={today} busy={busy || boardPending} iterationId={iterationId} revision={boardRefresh} draft={draftIds.has(detail.id)}
       close={() => setDetailId(undefined)} apply={apply} jump={() => jumpToGantt(detail)} openTask={setDetailId}
+      saveDates={dates => saveOne(detail, dates)} edit={change => submitEdit(detail, change)}
       submit={action => submitAction(detail, action)} /> : null}
     {showDataSpec ? <Drawer code="飞书项目" title="数据口径" close={() => setShowDataSpec(false)}>
       <p className="drawer-desc">工作项来自本机 Meegle CLI 读取的迭代快照。任务沿所属需求展示，责任人取该工作项自己的名单。</p>

@@ -5,6 +5,8 @@ import type { Schedule, ScheduleChange, WorkItemAction } from '../src/model.ts'
 import { MeegleError } from './cli.ts'
 import { listIterations, readBoard, readStartup, updateSchedule, updateSchedules, validId, warmDashboard } from './meegle.ts'
 import { performWorkItemAction, readWorkItemActions } from './work-item-actions.ts'
+import { commentFile, editDetails, readDetails } from './item-details.ts'
+import type { DetailEdit } from '../src/item-detail.ts'
 
 export interface LanAccess {
   host: string
@@ -152,6 +154,30 @@ function install(middlewares: Connect.Server, lan?: LanAccess) {
           throw new MeegleError('批量写回必须选择同一迭代内的不同工作项。', 400)
         }
         send(response, 200, await updateSchedules(iterationId, changes))
+      } else if (url.pathname === '/comment-file' && request.method === 'GET') {
+        const iteration = url.searchParams.get('iteration')
+        const item = url.searchParams.get('item')
+        if (!validId(iteration) || !validId(item)) throw new MeegleError('请选择迭代和工作项。', 400)
+        const file = await commentFile(iteration, item, Number(url.searchParams.get('page')), url.searchParams.get('id') ?? '')
+        response.writeHead(200, {
+          'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store',
+          'Content-Disposition': "attachment; filename*=UTF-8''" + encodeURIComponent(file.name),
+        })
+        response.end(file.content)
+      } else if (url.pathname === '/work-item-detail' && (request.method === 'GET' || request.method === 'POST')) {
+        const iteration = url.searchParams.get('iteration')
+        const item = url.searchParams.get('item')
+        if (!validId(iteration) || !validId(item)) throw new MeegleError('请选择迭代和工作项。', 400)
+        if (request.method === 'GET') {
+          send(response, 200, await readDetails(iteration, item, url.searchParams))
+        } else {
+          const change = await jsonBody(request, origin, 12 * 1024 * 1024)
+          if (!change || typeof change !== 'object') throw new MeegleError('请选择有效的工作项操作。', 400)
+          if ((!('type' in change) || change.type !== 'comment') && JSON.stringify(change).length > 96 * 1024) {
+            throw new MeegleError('字段内容过长。', 413)
+          }
+          send(response, 200, await editDetails(iteration, item, change as DetailEdit))
+        }
       } else if (request.method === 'GET' && url.pathname === '/work-item-actions') {
         const iterationId = url.searchParams.get('iteration')
         const itemId = url.searchParams.get('item')
