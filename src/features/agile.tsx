@@ -72,7 +72,7 @@ function Deadline({ item, today }: { item: WorkItem; today: string }) {
   if (isOpen(item) && delta !== null && delta <= 0) {
     return <span className={delta < 0 ? 'ag-late' : 'ag-now'} title={end ?? ''}>{delta < 0 ? '逾期 ' + -delta + ' 天' : '今日到期'}</span>
   }
-  return <span className="ag-muted">{end ? shortDate(end) : '待排期'}</span>
+  return <span className="ag-muted">{end || item.stage === '已终止' ? shortDate(end) : '待排期'}</span>
 }
 
 function WorkRows({ rows, scope, open, today, compact = false }: {

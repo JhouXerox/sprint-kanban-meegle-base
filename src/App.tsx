@@ -49,7 +49,7 @@ function Drawer({ code, title, children, footer, close }: {
   code: string; title: string; children: ReactNode; footer?: ReactNode; close: () => void
 }) {
   return <Dialog open onOpenChange={open => { if (!open) close() }}>
-    <DialogContent className="drawer-panel top-0 right-0 left-auto translate-x-0 translate-y-0" showCloseButton={false}>
+    <DialogContent placement="right" className="drawer-panel" showCloseButton={false}>
       <div className="drawer-header">
         <DialogDescription className="drawer-code">{code}</DialogDescription>
         <button className="drawer-close" type="button" aria-label="关闭详情" onClick={close}><X size={14} /></button>
@@ -449,7 +449,7 @@ function App() {
       <p className="drawer-desc">工作项来自本机 Meegle CLI 读取的迭代快照。任务沿所属需求展示，责任人取该工作项自己的名单。</p>
       <dl className="drawer-grid">
         <dt className="drawer-label">项目范围</dt><dd>空间迭代列表来自飞书。总览、交付日历和任务统计基于所选迭代与当前筛选。</dd>
-        <dt className="drawer-label">完成率</dt><dd>完成任务数除以有效任务数。按任务计数，剔除已终止项。需求清单统计该需求全部子任务。</dd>
+        <dt className="drawer-label">完成率</dt><dd>完成任务数除以有效任务数。已终止的需求及其子任务不计入进度、点检或风险统计。</dd>
         <dt className="drawer-label">开发与测试</dt><dd>先看任务名称，再看流程节点，最后核对所属需求的后端或测试人员。无法确定的任务保留在总览和站会看板。</dd>
         <dt className="drawer-label">任务点检</dt><dd>按未完成任务的计划结束日计算，今天取飞书快照当天。估分只合计已有分数的任务。</dd>
         <dt className="drawer-label">在制</dt><dd className="drawer-val">开发中、待验证和验证中。</dd>

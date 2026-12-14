@@ -584,7 +584,8 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
     const date = (item: WorkItem) => seenParents.has(item.id) ? groupDates.get(item.id) ?? null : item.schedule[order]
     return compareDates(date(a), date(b), descending) || byName(a, b)
   })
-  const scheduled = shown.filter(item => hasDates(item.schedule)).length
+  const scheduledScope = shown.filter(item => item.stage !== '已终止')
+  const scheduled = scheduledScope.filter(item => hasDates(item.schedule)).length
   const days = calendar(all, iteration, today)
   const outsideIteration = (day: string) => Boolean(iterationStart && afterIteration && (day < iterationStart || day >= afterIteration))
   const dayStyle = (day: string) => {
@@ -626,7 +627,7 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
             </span> : null}
             {!context && risks.length ? <span className="gantt-risk">{risks.join('、')}</span> : null}
             {check !== 'all' && dueLabel ? <span className="gantt-due-label" data-check-status={status}>{dueLabel}</span> : null}
-            {!context && !hasDates(item.schedule) ? <span className="gantt-unscheduled-tag">待排期</span> : null}
+            {!context && item.stage !== '已终止' && !hasDates(item.schedule) ? <span className="gantt-unscheduled-tag">待排期</span> : null}
           </div>
           <button className="gantt-item-title timeline-title" type="button" title={item.title} onClick={() => open(item)}>{item.title}</button>
         </div>
@@ -644,7 +645,8 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
         <div className="gantt-panel-title"><h2>排期时间轴</h2>
           {draftIds.size ? <span className="draft-pill">本地草稿 {draftIds.size} 处调整</span> : null}
         </div>
-        <p className="gantt-panel-sub">已排期 {scheduled} 项 · 排期不完整 {shown.length - scheduled} 项
+        <p className="gantt-panel-sub">已排期 {scheduled} 项 · 排期不完整 {scheduledScope.length - scheduled} 项
+          {shown.length > scheduledScope.length ? ' · 已终止 ' + (shown.length - scheduledScope.length) + ' 项' : ''}
           {iterationStart ? ' · 迭代前后各 15 天（' + shortDate(days[0]) + '–' + shortDate(days.at(-1)!) + '）' : ''}
         </p>
       </div>

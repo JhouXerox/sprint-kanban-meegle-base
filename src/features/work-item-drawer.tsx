@@ -15,7 +15,7 @@ import { FieldRow, Members, NodeCard, Properties } from './detail-editors'
 import { useSection } from './use-section'
 import { WorkItemOperations } from './work-item-actions'
 import { People } from './views'
-import { dayDiff } from './iteration-scope'
+import { completion, dayDiff } from './iteration-scope'
 import './work-item-drawer.css'
 
 interface Props {
@@ -60,7 +60,7 @@ function ScheduleEditor({ item, draft, apply, saveDates, busy }: Pick<Props, 'it
   }
   return <form className="wi-plan" onSubmit={submit} onChange={() => setError('')}>
     <div className="wi-between"><h3><CalendarDays size={15} />计划排期</h3>
-      <span>{draft ? '待写回 · ' : ''}{invalid ? '待排期' : dayDiff(end, start) + 1 + ' 天'}</span></div>
+      <span>{draft ? '待写回 · ' : ''}{invalid ? (item.stage === '已终止' ? '未设置日期' : '待排期') : dayDiff(end, start) + 1 + ' 天'}</span></div>
     <div className="wi-dates">
       <label>计划开始日<Input type="date" name="start" value={start} required disabled={busy} onChange={event => setStart(event.target.value)} /></label>
       <label>计划结束日<Input type="date" name="end" value={end} required disabled={busy} onChange={event => setEnd(event.target.value)} /></label>
@@ -76,11 +76,12 @@ function ScheduleEditor({ item, draft, apply, saveDates, busy }: Pick<Props, 'it
 
 function TaskList({ tasks, open }: { tasks: WorkItem[]; open: (id: string) => void }) {
   if (!tasks.length) return null
+  const { done, count } = completion(tasks)
   return <div className="wi-tasks">
-    <h3><ListTodo size={16} />子任务<span>{tasks.filter(task => task.stage === '已完成').length} / {tasks.length} 已完成</span></h3>
+    <h3><ListTodo size={16} />子任务<span>{count ? done + ' / ' + count + ' 已完成' : tasks.length + ' 项已终止'}</span></h3>
     {tasks.map(task => <button className="wi-linked" key={task.id} type="button" onClick={() => open(task.id)}>
       <span className="wi-task-mark" data-done={task.stage === '已完成'}>{task.stage === '已完成' ? <Check size={13} /> : null}</span>
-      <span>{task.title}<small><People item={task} /> · {hasDates(task.schedule) ? shortDate(task.schedule.start) + ' – ' + shortDate(task.schedule.end) : '待排期'}
+      <span>{task.title}<small><People item={task} /> · {hasDates(task.schedule) ? shortDate(task.schedule.start) + ' – ' + shortDate(task.schedule.end) : (task.stage === '已终止' ? '未设置日期' : '待排期')}
         {task.estimate ? ' · ' + task.estimate.points + ' 点' : ''}</small></span>
       <span className="ag-stage" data-stage={task.stage}>{task.stage}</span><ChevronRight size={15} />
     </button>)}
@@ -114,7 +115,7 @@ export function WorkItemDrawer({ item, all, today, busy, iterationId, revision, 
     } catch { setCopied('编号 ' + item.id) }
   }
   return <Dialog open onOpenChange={value => { if (!value) close() }}>
-    <DialogContent className="drawer-panel wi-drawer" showCloseButton={false}>
+    <DialogContent placement="right" className="drawer-panel wi-drawer" showCloseButton={false}>
       <header className="wi-header">
         <div className="wi-between">
           <DialogDescription className="wi-identity">{item.kind} <span>#{item.id}</span></DialogDescription>
@@ -127,7 +128,7 @@ export function WorkItemDrawer({ item, all, today, busy, iterationId, revision, 
         </div>
         {parent ? <button type="button" className="wi-parent" onClick={() => openTask(parent.id)}><ChevronLeft size={14} /><span>{parent.title}</span></button> : null}
         <DialogTitle className="drawer-title">{item.title}</DialogTitle>
-        <div className="wi-state"><span className="ag-stage" data-stage={item.stage}>{item.stage}</span>
+        <div className="wi-state"><span className="ag-stage" data-stage={item.stage}>{parent?.stage === '已终止' ? '所属需求已终止' : item.stage}</span>
           {item.priority ? <span>{item.priority}</span> : null}<People item={item} />
           {item.estimate ? <span>{item.estimate.points} 点</span> : null}
           {risks.length ? <span className="wi-risk">{risks.join(' · ')}</span> : null}</div>

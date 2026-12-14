@@ -217,8 +217,12 @@ export async function readWorkflow(project: string, id: string | number) {
   }
 }
 
+function terminated(label: string) {
+  return /已终止|已取消|已拒绝|已废弃/.test(label)
+}
+
 function stageFrom(label: string, nodes: string[]): Stage {
-  if (/已终止|已取消|已拒绝|已废弃/.test(label)) return '已终止'
+  if (terminated(label)) return '已终止'
   if (/^(已完成|完成|已关闭|已结项|结束|已归档)$/.test(label)) return '已完成'
   for (const value of [...nodes, label]) {
     if (/待(验证|提测|测试|回归|验收)|已解决/.test(value)) return '待验证'
@@ -227,6 +231,14 @@ function stageFrom(label: string, nodes: string[]): Stage {
     if (/待开始|未开始|待修复|待确认|新建|策划|评审|^开始$/.test(value)) return '待开始'
   }
   return '未映射'
+}
+
+function taskStage(parent: WorkItem, node: WorkflowNode, task: NodeTask): Stage {
+  // The CLI keeps unfinished tasks on a terminated requirement's workflow.
+  if (parent.stage === '已终止' || terminated(task.state ?? '')) return '已终止'
+  if (task.is_finished) return '已完成'
+  const stage = stageFrom('', [node.basic.name])
+  return node.basic.status === 'doing' && stage !== '未映射' ? stage : '待开始'
 }
 
 export function ownersFrom(members: Member[]): Owner[] {
@@ -351,9 +363,7 @@ async function readSnapshot(id: string): Promise<Snapshot> {
           : task.sub_task_name
         const status = task.is_finished ? '已完成' : task.state || '未完成'
         const points = numericPoints(task.points)
-        const activeStage = stageFrom('', [node.basic.name])
-        const stage = task.is_finished ? '已完成'
-          : node.basic.status === 'doing' && activeStage !== '未映射' ? activeStage : '待开始'
+        const stage = taskStage(parent, node, task)
         children.set(taskId, {
           id: taskId, title, kind: '任务', stage, status, owners: taskOwners(task.owner), nodes: [node.basic.name],
           priority: null, parentId: itemId, editable: Boolean(node.basic.node_key),
