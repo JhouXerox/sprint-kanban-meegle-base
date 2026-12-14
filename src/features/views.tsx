@@ -2,7 +2,8 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Progress } from '@/components/ui/progress'
-import { getRisks, shortDate, stages, workInProgress } from '../model'
+import { getRisks, needsSchedule, shortDate, stages, workInProgress } from '../model'
+import { StageBadge, UnscheduledBadge } from './work-status'
 import type { Risk, WorkItem } from '../model'
 import { useState } from 'react'
 
@@ -20,7 +21,7 @@ export function People({ item }: { item: WorkItem }) {
 
 function Row({ item, open }: { item: WorkItem; open: ViewProps['open'] }) {
   return <button type="button" className="item-row" onClick={() => open(item)}>
-    <span><strong>{item.title}</strong><small>#{item.id} · {item.kind} · {item.stage}</small></span>
+    <span><strong>{item.title}</strong><small className="row-stage"><StageBadge stage={item.stage} />#{item.id} · {item.kind}</small></span>
     <span className="row-meta"><People item={item} /><small>{shortDate(item.schedule.end)}</small></span>
   </button>
 }
@@ -48,19 +49,19 @@ export function Kanban({ items, today, open }: ViewProps) {
       <div className="board-grid">{stages.map(stage => {
         const rows = current.filter(item => item.stage === stage)
         const done = stage === '已完成'
-        const dot = done ? ' is-done' : stage !== '待开始' ? ' is-active' : ''
         return <section className={'board-col' + (done ? ' is-done-col' : '')} key={stage}>
-          <h2 className="col-header"><span className="col-title-wrap"><i className={'col-dot' + dot} />{stage}</span><span className="col-count">{rows.length}</span></h2>
+          <h2 className="col-header"><StageBadge stage={stage} /><span className="col-count">{rows.length}</span></h2>
           <div className="card-list">{rows.length ? rows.map(item => {
-            const risks = getRisks(item, today)
-            return <button type="button" key={item.id} className="work-card" onClick={() => open(item)}>
+            const risks = getRisks(item, today).filter(risk => risk !== '排期不完整')
+            return <button type="button" key={item.id} className="work-card" data-stage={stage} onClick={() => open(item)}>
               <span className="card-top"><span className="card-code">#{item.id}</span>
                 <span className="card-meta">{item.kind}{item.priority ? ' · ' + item.priority : ''}</span></span>
               <span className="card-title block">{item.title}</span>
+              {needsSchedule(item) ? <UnscheduledBadge /> : null}
               {risks.length ? <span className="risk-tag">{risks.join(' · ')}</span> : null}
               <span className="card-footer"><span className="owner-pill">
                 <span className="avatar" aria-hidden>{Array.from(item.owners[0]?.name || '未')[0]}</span><People item={item} />
-              </span><span className="card-due">到期 {shortDate(item.schedule.end)}</span></span>
+              </span>{item.schedule.end ? <span className="card-due">到期 {shortDate(item.schedule.end)}</span> : null}</span>
             </button>
           }) : <p className="col-empty">暂无工作项</p>}</div>
         </section>
@@ -112,7 +113,8 @@ export function RiskQueue({ items, today, open }: ViewProps) {
         </Button>,
       )}</div>
       {rows.length ? rows.map(({ item, risks }) => <div className="risk-row" key={item.id}>
-        <div className="risk-tags">{risks.map(risk => <Badge key={risk} variant={risk === '阻塞' || risk === '逾期' ? 'destructive' : 'secondary'}>{risk}</Badge>)}</div>
+        <div className="risk-tags">{risks.map(risk => risk === '排期不完整' ? <UnscheduledBadge key={risk} />
+          : <Badge key={risk} variant={risk === '阻塞' || risk === '逾期' ? 'destructive' : 'secondary'}>{risk}</Badge>)}</div>
         <Row item={item} open={open} />
       </div>) : <p className="empty">没有符合条件的风险工作项。</p>}
     </CardContent>

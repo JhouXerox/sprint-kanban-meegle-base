@@ -1,14 +1,15 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, PointerEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { ArrowDown, ArrowUp, CalendarDays, ChevronDown, ChevronsDownUp, ChevronsUpDown, Copy, ListFilter, Undo2 } from 'lucide-react'
+import { ArrowDown, ArrowUp, CalendarDays, Check, ChevronDown, ChevronsDownUp, ChevronsUpDown, Copy, ListFilter, Play, TriangleAlert, Undo2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { getRisks, hasDates, sameSchedule, shortDate } from '../model'
+import { getRisks, hasDates, needsSchedule, sameSchedule, shortDate, workInProgress } from '../model'
 import type { Owner, RequirementRole, RequiredSchedule, Schedule, WorkItem } from '../model'
 import { GanttColumnWidth } from './gantt-column-width'
 import { copyGanttImage } from './gantt-screenshot'
 import { People } from './views'
+import { StageBadge, UnscheduledBadge } from './work-status'
 
 const msPerDay = 86_400_000
 const weekdays = ['日', '一', '二', '三', '四', '五', '六']
@@ -300,8 +301,10 @@ function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps
   const start = days.indexOf(plan.start < days[0] ? days[0] : plan.start)
   const end = days.indexOf(plan.end > last ? last : plan.end)
   const risks = getRisks(item, today)
+  const atRisk = risks.some(risk => risk === '阻塞' || risk === '逾期' || risk === '节点延期')
   const kind = item.stage === '已终止' ? 'dashed' : item.stage === '已完成' ? 'done'
-    : risks.some(risk => risk === '阻塞' || risk === '逾期' || risk === '节点延期') ? 'risk' : 'planned'
+    : atRisk ? 'risk' : workInProgress(item) ? 'active' : 'planned'
+  const BarIcon = kind === 'done' ? Check : kind === 'active' ? Play : kind === 'risk' ? TriangleAlert : null
   const editable = item.editable && !busy
   const limits = moveLimits(original, days)
   const movable = editable && (limits.min < 0 || limits.max > 0)
@@ -406,7 +409,7 @@ function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps
     {editable && original.start >= days[0] ? grip('start') : null}
     <button type="button" className="timeline-bar-open" data-movable={movable}
       title={plan.start + ' 至 ' + plan.end + (movable ? ' · 拖动平移，单击查看详情' : '')}
-      aria-label={'查看 ' + item.title + '，计划 ' + plan.start + ' 至 ' + plan.end + (movable ? '，可平移' : '')}
+      aria-label={'查看 ' + item.title + '，' + item.stage + '，计划 ' + plan.start + ' 至 ' + plan.end + (movable ? '，可平移' : '')}
       onPointerDown={movable ? event => begin(event, 'move') : undefined}
       onPointerMove={movable ? move : undefined}
       onPointerUp={movable ? event => finish(event, true) : undefined}
@@ -417,7 +420,8 @@ function ScheduleBar({ item, days, today, busy, drafted, open, apply }: BarProps
         if (!suppressClick.current || event.detail === 0) open(item)
         suppressClick.current = false
       }}>
-      {barText}
+      {BarIcon && end > start ? <BarIcon size={13} strokeWidth={2.6} aria-hidden /> : null}
+      <span>{barText}</span>
     </button>
     {editable && original.end <= last ? grip('end') : null}
     {preview && point ? <DragTooltip start={plan.start} end={plan.end} point={point} /> : null}
@@ -586,6 +590,7 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
   })
   const scheduledScope = shown.filter(item => item.stage !== '已终止')
   const scheduled = scheduledScope.filter(item => hasDates(item.schedule)).length
+  const awaitingPlan = shown.filter(needsSchedule).length
   const days = calendar(all, iteration, today)
   const outsideIteration = (day: string) => Boolean(iterationStart && afterIteration && (day < iterationStart || day >= afterIteration))
   const dayStyle = (day: string) => {
@@ -608,6 +613,7 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
   function row(item: WorkItem, level: string, childCount = 0) {
     const context = !matched.has(item.id)
     const isCollapsed = collapsed.has(item.id)
+    const unscheduled = needsSchedule(item)
     const risks = getRisks(item, today).filter(risk => risk !== '排期不完整')
     const status = reviewStatus.get(item.id)
     const dueLabel = status === 'today' ? '今日到期' : status === 'upcoming' ? '计划结束 ' + shortDate(item.schedule.end) : null
@@ -619,21 +625,24 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
               <ChevronDown aria-hidden />
             </button> : <span className="expand-spacer" /> : null}
         <div className="gantt-item-info">
-          <div className="gantt-item-meta"><span className="gantt-code">#{item.id}</span><span>{item.kind}</span>
+          <button className="gantt-item-title timeline-title" type="button" title={item.title} onClick={() => open(item)}>{item.title}</button>
+          <div className="gantt-item-meta">
+            {context ? <span>上级需求</span> : <StageBadge stage={item.stage} />}
+            {!context && unscheduled ? <UnscheduledBadge /> : null}
+            <span className="gantt-code">#{item.id}</span><span>{item.kind}</span>
             <span className="gantt-owner"><People item={item} /></span>
-            <span>· {context ? '上级需求' : item.stage}</span>{childCount ? <span>· {childCount} 项任务</span> : null}
+            {childCount ? <span>· {childCount} 项任务</span> : null}
             {item.estimate ? <span className="gantt-estimate" data-estimate-source={item.estimate.source}>
               {item.estimate.source === 'nodes' ? '节点估分合计' : '估分'} {displayedPoints.format(item.estimate.points)}
             </span> : null}
             {!context && risks.length ? <span className="gantt-risk">{risks.join('、')}</span> : null}
             {check !== 'all' && dueLabel ? <span className="gantt-due-label" data-check-status={status}>{dueLabel}</span> : null}
-            {!context && item.stage !== '已终止' && !hasDates(item.schedule) ? <span className="gantt-unscheduled-tag">待排期</span> : null}
           </div>
-          <button className="gantt-item-title timeline-title" type="button" title={item.title} onClick={() => open(item)}>{item.title}</button>
         </div>
       </div>
       <div className="gantt-cells">
         {backgrounds}
+        {!context && unscheduled ? <span className="gantt-unplanned-lane" aria-hidden /> : null}
         <ScheduleBar item={item} days={days} today={today} busy={busy} drafted={draftIds.has(item.id)} open={open} apply={applyRange} />
       </div>
     </div>
@@ -645,7 +654,7 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
         <div className="gantt-panel-title"><h2>排期时间轴</h2>
           {draftIds.size ? <span className="draft-pill">本地草稿 {draftIds.size} 处调整</span> : null}
         </div>
-        <p className="gantt-panel-sub">已排期 {scheduled} 项 · 排期不完整 {scheduledScope.length - scheduled} 项
+        <p className="gantt-panel-sub">已排期 {scheduled} 项 · 待排期 {awaitingPlan} 项
           {shown.length > scheduledScope.length ? ' · 已终止 ' + (shown.length - scheduledScope.length) + ' 项' : ''}
           {iterationStart ? ' · 迭代前后各 15 天（' + shortDate(days[0]) + '–' + shortDate(days.at(-1)!) + '）' : ''}
         </p>
@@ -714,10 +723,13 @@ export function Gantt({ all, items, iteration, iterationTitle, today, busy, draf
     </div>
     <div className="gantt-legend-bar">
       <div className="legend-items">
-        <span className="legend-item"><span className="legend-swatch swatch-plan" />计划排期</span>
-        <span className="legend-item"><span className="legend-swatch swatch-done" />已完成</span>
-        <span className="legend-item"><span className="legend-swatch swatch-risk" />阻塞或逾期</span>
-        {iterationStart ? <span className="legend-item"><span className="legend-swatch swatch-iter" />
+        <span className="legend-item"><span className="legend-swatch swatch-active"><Play size={10} aria-hidden /></span>进行中</span>
+        <span className="legend-item"><span className="legend-swatch swatch-done"><Check size={12} strokeWidth={3} aria-hidden /></span>已完成</span>
+        <span className="legend-item"><span className="legend-swatch swatch-unscheduled" />待排期</span>
+        <span className="legend-item"><span className="legend-swatch swatch-plan" />待开始</span>
+        <span className="legend-item"><span className="legend-swatch swatch-risk"><TriangleAlert size={11} strokeWidth={2.5} aria-hidden /></span>阻塞或逾期</span>
+        {shown.some(item => item.stage === '已终止') ? <span className="legend-item"><span className="legend-swatch swatch-stopped" />已终止</span> : null}
+        {iterationStart ? <span className="legend-item legend-iteration"><span className="legend-swatch swatch-iter" />
           迭代 {shortDate(iterationStart)}–{shortDate(iteration.end)}</span> : null}
       </div>
       <span>拖选空白行设置需求或任务排期，拖动时间条平移，两端调整天数</span>

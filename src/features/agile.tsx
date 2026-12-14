@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import type { CSSProperties, ReactNode } from 'react'
 import { ArrowUpRight, CalendarClock, ChevronRight, CircleCheck, Clock3, CodeXml, FlaskConical, ListChecks, Milestone, NotebookText } from 'lucide-react'
-import { getRisks, hasDates, shortDate, workInProgress } from '../model'
+import { getRisks, hasDates, needsSchedule, shortDate, workInProgress } from '../model'
 import type { Board, Iteration, Owner, WorkItem } from '../model'
 import { byDeadline, completion, dayDiff, dayMs, isOpen, rangeProgress, scopeFor, taskQueues, workGroups } from './iteration-scope'
 import type { Dimension, Scope } from './iteration-scope'
 import { People } from './views'
+import { StageBadge, UnscheduledBadge } from './work-status'
 
 interface Props {
   dimension: Dimension
@@ -44,8 +45,7 @@ function GroupTabs({ groups, current, pick }: {
 }
 
 function Status({ item }: { item: WorkItem }) {
-  const label = item.stage === '未映射' ? item.status || item.stage : item.stage
-  return <span className="ag-stage" data-stage={item.stage}>{label}</span>
+  return <StageBadge stage={item.stage} label={item.stage === '未映射' ? item.status : undefined} />
 }
 
 function Person({ owners }: { owners: Owner[] }) {
@@ -69,10 +69,13 @@ function Meter({ rows }: { rows: WorkItem[] }) {
 function Deadline({ item, today }: { item: WorkItem; today: string }) {
   const end = item.schedule.end
   const delta = end ? dayDiff(end, today) : null
-  if (isOpen(item) && delta !== null && delta <= 0) {
-    return <span className={delta < 0 ? 'ag-late' : 'ag-now'} title={end ?? ''}>{delta < 0 ? '逾期 ' + -delta + ' 天' : '今日到期'}</span>
-  }
-  return <span className="ag-muted">{end || item.stage === '已终止' ? shortDate(end) : '待排期'}</span>
+  const pending = needsSchedule(item)
+  const due = isOpen(item) && delta !== null && delta <= 0
+  return <span className="ag-deadline">
+    {pending ? <UnscheduledBadge /> : null}
+    {due ? <span className={delta < 0 ? 'ag-late' : 'ag-now'} title={end ?? ''}>{delta < 0 ? '逾期 ' + -delta + ' 天' : '今日到期'}</span>
+      : end || !pending ? <span className="ag-muted">{shortDate(end)}</span> : null}
+  </span>
 }
 
 function WorkRows({ rows, scope, open, today, compact = false }: {

@@ -92,6 +92,10 @@ export function hasDates(schedule: Schedule): schedule is RequiredSchedule {
   return Boolean(schedule.start && schedule.end && schedule.start <= schedule.end)
 }
 
+export function needsSchedule(item: WorkItem) {
+  return item.stage !== '已完成' && item.stage !== '已终止' && !hasDates(item.schedule)
+}
+
 export function sameSchedule(a: Schedule, b: Schedule) {
   return a.start === b.start && a.end === b.end
 }

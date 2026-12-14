@@ -4,6 +4,7 @@ import { ChevronDown, Pencil, Plus, Search, UserRound, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useSection } from './use-section'
+import { StageBadge } from './work-status'
 import type { ItemRef } from '../api'
 import type { DetailEdit, ItemField, NodeInfo, RoleMembers } from '../item-detail'
 import type { Owner } from '../model'
@@ -211,7 +212,7 @@ export function NodeCard({ node, tasks, transition, ...editor }: EditorProps & {
     } catch (failure) { setError((failure as Error).message) }
   }
   return <Disclosure initial={node.status === 'doing'} label={<><span className="wi-node-title">{node.name}</span>
-    <span className="ag-stage" data-stage={status === '进行中' ? '开发中' : status}>{node.delayed ? '已延期' : status}</span></>}>
+    <StageBadge stage={node.delayed && node.status !== 'finished' ? '已延期' : status} /></>}>
     <div className="wi-node">
       <div className="wi-meta"><span>负责人</span><strong>{node.owners.map(owner => owner.name).join('、') || '未分配'}</strong></div>
       <div className="wi-meta"><span>计划日期</span><strong>{node.dates.start || '—'} 至 {node.dates.end || '—'}</strong></div>

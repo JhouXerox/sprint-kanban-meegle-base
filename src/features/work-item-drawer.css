@@ -106,11 +106,10 @@
 .wi-linked {
   width: 100%; gap: 11px; text-align: left; padding: 11px 0; overflow-wrap: anywhere;
 }
-.wi-linked > span:not(.wi-task-mark):first-of-type, .wi-task-mark + span { flex: 1; min-width: 0; }
+.wi-linked > span:first-of-type { flex: 1; min-width: 0; }
 .wi-linked:hover:not(:disabled) { color: var(--ag-blue); }
 .wi-linked > small, .wi-linked small { display: block; margin-top: 2px; }
-.wi-task-mark { display: grid; place-items: center; width: 17px; height: 17px; border-radius: 50%; border: 1.5px solid #b6c6d9; }
-.wi-task-mark[data-done=true] { color: #fff; background: #048a70; border-color: #048a70; }
+.wi-task-status { display: grid; gap: 4px; justify-items: end; }
 .wi-comment-row header { flex-wrap: wrap; }
 .wi-comment-row header button { margin-left: auto; }
 .wi-comment-row p, .wi-event-body { margin-top: 9px; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.7; }

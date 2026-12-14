@@ -1,13 +1,13 @@
 import { useState } from 'react'
 import type { FormEvent } from 'react'
 import {
-  AlignLeft, CalendarDays, Check, ChevronLeft, ChevronRight, ClipboardList, Clock3, Copy, ExternalLink,
+  AlignLeft, CalendarDays, ChevronLeft, ChevronRight, ClipboardList, Clock3, Copy, ExternalLink,
   GitBranch, History as HistoryIcon, ListTodo, MessageSquare, Network, RefreshCw, Users, X,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { getRisks, hasDates, sameSchedule, shortDate } from '../model'
+import { getRisks, hasDates, needsSchedule, sameSchedule, shortDate } from '../model'
 import type { RequiredSchedule, WorkItem, WorkItemAction } from '../model'
 import type { DetailEdit } from '../item-detail'
 import { Comments, History, Hours, Links } from './detail-activity'
@@ -15,6 +15,7 @@ import { FieldRow, Members, NodeCard, Properties } from './detail-editors'
 import { useSection } from './use-section'
 import { WorkItemOperations } from './work-item-actions'
 import { People } from './views'
+import { StageBadge, UnscheduledBadge } from './work-status'
 import { completion, dayDiff } from './iteration-scope'
 import './work-item-drawer.css'
 
@@ -60,7 +61,7 @@ function ScheduleEditor({ item, draft, apply, saveDates, busy }: Pick<Props, 'it
   }
   return <form className="wi-plan" onSubmit={submit} onChange={() => setError('')}>
     <div className="wi-between"><h3><CalendarDays size={15} />计划排期</h3>
-      <span>{draft ? '待写回 · ' : ''}{invalid ? (item.stage === '已终止' ? '未设置日期' : '待排期') : dayDiff(end, start) + 1 + ' 天'}</span></div>
+      {invalid ? <small>日期未填完整</small> : <span>{draft ? '待写回 · ' : ''}{dayDiff(end, start) + 1} 天</span>}</div>
     <div className="wi-dates">
       <label>计划开始日<Input type="date" name="start" value={start} required disabled={busy} onChange={event => setStart(event.target.value)} /></label>
       <label>计划结束日<Input type="date" name="end" value={end} required disabled={busy} onChange={event => setEnd(event.target.value)} /></label>
@@ -80,10 +81,11 @@ function TaskList({ tasks, open }: { tasks: WorkItem[]; open: (id: string) => vo
   return <div className="wi-tasks">
     <h3><ListTodo size={16} />子任务<span>{count ? done + ' / ' + count + ' 已完成' : tasks.length + ' 项已终止'}</span></h3>
     {tasks.map(task => <button className="wi-linked" key={task.id} type="button" onClick={() => open(task.id)}>
-      <span className="wi-task-mark" data-done={task.stage === '已完成'}>{task.stage === '已完成' ? <Check size={13} /> : null}</span>
-      <span>{task.title}<small><People item={task} /> · {hasDates(task.schedule) ? shortDate(task.schedule.start) + ' – ' + shortDate(task.schedule.end) : (task.stage === '已终止' ? '未设置日期' : '待排期')}
+      <span>{task.title}<small><People item={task} />
+        {hasDates(task.schedule) ? ' · ' + shortDate(task.schedule.start) + ' – ' + shortDate(task.schedule.end) : null}
         {task.estimate ? ' · ' + task.estimate.points + ' 点' : ''}</small></span>
-      <span className="ag-stage" data-stage={task.stage}>{task.stage}</span><ChevronRight size={15} />
+      <span className="wi-task-status"><StageBadge stage={task.stage} />{needsSchedule(task) ? <UnscheduledBadge /> : null}</span>
+      <ChevronRight size={15} />
     </button>)}
   </div>
 }
@@ -99,7 +101,7 @@ export function WorkItemDrawer({ item, all, today, busy, iterationId, revision, 
   const version = revision + reload
   const fields = useSection(target, 'fields', version, '', 1, tab === 'summary' || tab === 'fields' || tab === 'members')
   const nodes = useSection(target, 'nodes', version, '', 1, tab === 'nodes')
-  const risks = getRisks(item, today)
+  const risks = getRisks(item, today).filter(risk => risk !== '排期不完整')
   const save = async (operation: DetailEdit) => {
     await edit(operation)
     if (operation.type === 'comment') setCommentVersion(current => current + 1)
@@ -128,7 +130,8 @@ export function WorkItemDrawer({ item, all, today, busy, iterationId, revision, 
         </div>
         {parent ? <button type="button" className="wi-parent" onClick={() => openTask(parent.id)}><ChevronLeft size={14} /><span>{parent.title}</span></button> : null}
         <DialogTitle className="drawer-title">{item.title}</DialogTitle>
-        <div className="wi-state"><span className="ag-stage" data-stage={item.stage}>{parent?.stage === '已终止' ? '所属需求已终止' : item.stage}</span>
+        <div className="wi-state"><StageBadge stage={item.stage} label={parent?.stage === '已终止' ? '所属需求已终止' : undefined} />
+          {needsSchedule(item) ? <UnscheduledBadge /> : null}
           {item.priority ? <span>{item.priority}</span> : null}<People item={item} />
           {item.estimate ? <span>{item.estimate.points} 点</span> : null}
           {risks.length ? <span className="wi-risk">{risks.join(' · ')}</span> : null}</div>

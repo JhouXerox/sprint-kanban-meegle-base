@@ -96,10 +96,19 @@ button:not(:disabled) { cursor: pointer; }
   width: fit-content; display: inline-flex; align-items: center; gap: 5px; font-weight: 550; border-radius: 8px;
   padding: 2px 8px; font-size: 11.5px; line-height: 18px; white-space: nowrap; background: #eef1f6; color: #515d73;
 }
-.ag-phase, .ag-stage[data-stage="开发中"] { background: #e7f1ff; color: #165ab9; }
-.ag-stage[data-stage="验证中"], .ag-stage[data-stage="待验证"] { background: #f0ebff; color: #6a47b5; }
-.ag-stage[data-stage="已完成"] { background: #def5ed; color: #08735f; }
-.ag-stage[data-stage="已终止"] { background: #f0f1f4; color: #687389; }
+.ag-phase { background: #e7f1ff; color: #165ab9; }
+.ag-stage {
+  gap: 4px; padding: 2px 7px; border-radius: 6px;
+  color: var(--gantt-bar-plan-ink); background: var(--gantt-bar-plan-bg); font-weight: 620;
+}
+.ag-stage:is([data-stage="进行中"], [data-stage="开发中"], [data-stage="待验证"], [data-stage="验证中"]) {
+  background: var(--work-active); color: white;
+}
+.ag-stage .lucide-play { fill: currentColor; width: 10px; }
+.ag-stage[data-stage="已完成"] { background: var(--work-done); color: white; }
+.ag-stage[data-stage="已延期"] { background: var(--gantt-alert); color: white; }
+.ag-stage[data-stage="已终止"] { background: #f0f1f4; color: #525e72; }
+.ag-deadline { display: inline-flex; align-items: flex-start; flex-direction: column; gap: 3px; }
 .ag-draft-note { margin: 10px 0; color: #215aaf; font-size: 12px; }
 .btn-primary, .btn-secondary, .select-input, .btn-ghost, .search-input { border-radius: 9px; font-size: 13px; }
 .btn-primary { background: var(--ag-blue); font-weight: 550; color: white; border: 0; }
@@ -261,9 +270,8 @@ button:not(:disabled) { cursor: pointer; }
 .gantt-day-head.is-today { background: var(--gantt-today-col); color: #1557ae; }
 .gantt-day-head.is-today strong { color: white; background: #186ae8; }
 .gantt-item-info { display: flex; flex-direction: column; }
-.gantt-item-title { order: -1; margin: 0 0 4px; font-weight: 620; }
-.gantt-bar { border-radius: 10px; padding-inline: 6px; height: 29px; }
-.gantt-bar[data-kind="risk"] { color: #a1302a; }
+.gantt-item-title { margin: 0 0 4px; font-weight: 620; }
+.gantt-bar { border-radius: 7px; padding-inline: 6px; height: 29px; font-weight: 600; }
 .gantt-row.is-req .gantt-sticky-col { background: #f6f9fd; }
 .gantt-row.is-task .gantt-sticky-col { background: white; }
 .gantt-day-cell { border-color: #edf0f6; }
@@ -309,6 +317,12 @@ button:not(:disabled) { cursor: pointer; }
 }
 @media (max-width: 620px) {
   .ag-body .toolbar-right, .ag-body .search-wrap { flex: 1; min-width: 0; }
+  .ag-body .filter-toolbar:has(.filter-types) .toolbar-right { flex-basis: 100%; }
+  .ag-body .legend-items { gap: 4px 12px; }
+  .ag-body .legend-item { gap: 5px; }
+  .ag-body .legend-iteration { display: none; }
+  .ag-body .gantt-legend-bar { padding: 7px 12px; font-size: 11px; line-height: 17px; }
+  .ag-body .gantt-legend-bar > span { color: #4f6179; }
   .ag-body .search-input { max-width: 100%; width: 100%; }
   .ag-body .filter-toolbar { gap: 7px; }
   .ag-heading { align-items: flex-start; }
@@ -325,7 +339,7 @@ button:not(:disabled) { cursor: pointer; }
   .ag-rows .ag-work, .ag-rows.is-compact .ag-work { grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
   .ag-work > svg, .ag-work .ag-points { display: none; }
   .ag-work .ag-person { grid-column: 1; }
-  .ag-work .ag-stage, .ag-work .ag-late, .ag-work .ag-now, .ag-work > .ag-muted { grid-column: 2; text-align: right; }
+  .ag-work .ag-stage, .ag-work .ag-deadline { grid-column: 2; text-align: right; }
   .ag-work .ag-work-title { grid-column: 1; }
   .ag-rows.is-compact .ag-work .ag-person { grid-column: 2; grid-row: 1; }
   .ag-rows.is-compact .ag-work > :nth-child(3) { grid-column: 2; grid-row: 2; }
